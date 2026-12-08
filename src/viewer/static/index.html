@@ -194,7 +194,7 @@
                     </tr>
                   </thead>
                   <tbody id="beam-table-body">
-                    <tr><td colspan="9" class="empty-state">Connecting to beam tracker...</td></tr>
+                    <tr class="empty-row"><td colspan="9" class="empty-state">Connecting to beam tracker...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -230,7 +230,17 @@
                   <option value="all">All Active Beams</option>
                 </select>
               </div>
+              <div class="control-select-wrap">
+                <label for="spec-yscale-select">Y-Scale:</label>
+                <select id="spec-yscale-select" class="dropdown-sm">
+                  <option value="auto" selected>Auto (Alive)</option>
+                  <option value="-10">-10 to +15 dB</option>
+                  <option value="0">0 to +15 dB</option>
+                  <option value="-45">Full (-45 to +15)</option>
+                </select>
+              </div>
               <button class="btn btn-xs btn-outline" id="spec-reset-zoom-btn">Reset</button>
+              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="line-spec-panel" title="Expand panel">⤢ Expand</button>
             </div>
           </div>
           <div class="spec-readout monospace" id="spec-cursor-readout">
@@ -250,9 +260,38 @@
           <div class="card-header">
             <div class="card-title-group">
               <h3>Synchronized Multi-Waterfall Stack</h3>
-              <span class="badge badge-dim">Shared 672-Ch Axis · 90-Step History</span>
+              <span class="badge badge-dim">X: Time (90 steps) · Y: 300–501.3 MHz</span>
             </div>
             <div class="card-controls">
+              <div class="control-select-wrap">
+                <label for="waterfall-palette-select">Palette:</label>
+                <select id="waterfall-palette-select" class="dropdown-sm">
+                  <option value="cividis" selected>Cividis (Colorblind)</option>
+                  <option value="viridis">Viridis (Colorblind)</option>
+                  <option value="inferno">Inferno (High Contrast)</option>
+                  <option value="plasma">Plasma (Colorblind)</option>
+                  <option value="grayscale">Grayscale</option>
+                </select>
+              </div>
+              <div class="control-select-wrap">
+                <label for="waterfall-scale-select">Scale:</label>
+                <select id="waterfall-scale-select" class="dropdown-sm">
+                  <option value="sync" selected>Sync w/ 1D Spec</option>
+                  <option value="auto">Auto (Alive)</option>
+                  <option value="-5">-5 to +10 dB</option>
+                  <option value="-10">-10 to +15 dB</option>
+                  <option value="0">0 to +15 dB</option>
+                  <option value="-45">Full (-45 to +15)</option>
+                </select>
+              </div>
+              <div class="control-select-wrap">
+                <label for="waterfall-size-select">Height:</label>
+                <select id="waterfall-size-select" class="dropdown-sm">
+                  <option value="150">Compact</option>
+                  <option value="210" selected>Medium</option>
+                  <option value="320">Large</option>
+                </select>
+              </div>
               <div class="control-select-wrap">
                 <label for="waterfall-beam-select">Filter:</label>
                 <select id="waterfall-beam-select" class="dropdown-sm">
@@ -264,6 +303,7 @@
                 </select>
               </div>
               <button class="btn btn-xs btn-outline" id="waterfall-clear-btn">Clear History</button>
+              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="waterfalls-panel" title="Expand panel">⤢ Expand</button>
             </div>
           </div>
           <div class="waterfalls-stack-scroll" id="waterfalls-stack-scroll">
@@ -271,16 +311,13 @@
           </div>
           <div class="shared-freq-axis-wrap">
             <div class="shared-freq-ticks">
-              <span>0 (300.0 MHz)</span>
-              <span>168 (350.4 MHz)</span>
-              <span class="split-tick">336 (400.8 MHz Split)</span>
-              <span>504 (451.2 MHz)</span>
-              <span>671 (501.3 MHz)</span>
+              <span>X-Axis: Time (Oldest → Now)</span>
+              <span>Y-Axis: 300.0 → 501.3 MHz <span class="split-tick">(400.8 MHz Split)</span></span>
             </div>
             <div class="colorbar-legend">
-              <span class="cb-label">-45 dB</span>
-              <div class="colorbar-gradient viridis-bar"></div>
-              <span class="cb-label">+15 dB</span>
+              <span class="cb-label" id="waterfall-cb-min">-10 dB</span>
+              <div class="colorbar-gradient cividis-bar" id="waterfall-colorbar"></div>
+              <span class="cb-label" id="waterfall-cb-max">+15 dB</span>
             </div>
           </div>
         </div>
@@ -330,13 +367,16 @@
 
       <div class="rfi-workspace-grid">
         <!-- Left: 672-Channel RFI Spectrum Canvas -->
-        <div class="panel-card rfi-spectrum-card">
+        <div class="panel-card rfi-spectrum-card" id="rfi-spectrum-card">
           <div class="card-header">
             <div class="card-title-group">
               <h3>672-Channel RFI Diagnostics Spectrum (300.0 – 501.3 MHz)</h3>
               <span class="badge badge-accent" id="rfi-cadence-badge">1 Hz Live</span>
             </div>
-            <span class="coords-display monospace" id="rfi-hover-readout">Hover spectrum to inspect channel power, SK, MAD z-score &amp; flag bits</span>
+            <div class="card-controls">
+              <span class="coords-display monospace" id="rfi-hover-readout">Hover spectrum to inspect channel power, SK, MAD z-score &amp; flag bits</span>
+              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="rfi-spectrum-card" title="Expand panel">⤢ Expand</button>
+            </div>
           </div>
           <div class="canvas-wrap rfi-canvas-wrap">
             <canvas id="rfi-spectrum-canvas"></canvas>
@@ -436,6 +476,45 @@
         </div>
       </div>
 
+      <!-- Decoded RFI Flag Bits Reference -->
+      <details class="rfi-flag-guide" id="rfi-flag-guide" open>
+        <summary>Decoded Flag Bits Reference — Meaning &amp; Tunable Parameters</summary>
+        <div class="rfi-flag-guide-grid">
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge">SK_IMP</span>
+            <div><strong>Spectral Kurtosis (Impulsive)</strong> — SK above upper Gaussian threshold (short broadband bursts). <em>Tune:</em> Toggle <code>Spectral Kurtosis (SK)</code> or raise <code>SK σ Threshold</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge">SK_CW</span>
+            <div><strong>Spectral Kurtosis (CW Tone)</strong> — SK below lower Gaussian threshold (coherent narrowband carrier). <em>Tune:</em> Toggle <code>Spectral Kurtosis (SK)</code> or raise <code>SK σ Threshold</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge burst">BURST</span>
+            <div><strong>Temporal Burst MAD</strong> — Time-chunk power spike vs frame median/EMA. <em>Tune:</em> Toggle <code>Time Burst MAD</code>, raise <code>Burst σ Threshold</code>, or adjust <code>EMA α</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge burst">FREQ_MAD</span>
+            <div><strong>Passband Frequency MAD</strong> — Narrowband power outlier vs sliding local window. <em>Tune:</em> Toggle <code>Passband Freq MAD</code>, raise <code>Freq MAD σ Threshold</code>, or widen <code>Freq Window Half-Width</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge notch">NOTCH</span>
+            <div><strong>Static Notch Band</strong> — Inside fixed MHz exclusion range (e.g. MUOS). <em>Tune:</em> Edit <code>Static Notch Bands (MHz)</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge">SAT_CLIP</span>
+            <div><strong>ADC ±7 Saturation</strong> — Excessive fraction of 4-bit samples clipped at [-7, +7]. <em>Tune:</em> Toggle <code>ADC ±7 Saturation Check</code> or raise <code>Saturation Fraction</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge burst">SIR</span>
+            <div><strong>1D Morphology SIR</strong> — Scale-Invariant Rank gap-filling across bursts in time/freq. <em>Tune:</em> Toggle <code>1D Morphology SIR</code>.</div>
+          </div>
+          <div class="rfi-flag-guide-item">
+            <span class="rfi-flag-badge shoulder">SHOULDER</span>
+            <div><strong>Frequency Shoulder Dilation</strong> — Adjacent channels around strong RFI flagged above shoulder sigma. <em>Tune:</em> YAML <code>enable_freq_shoulder_check</code> / <code>shoulder_sigma_threshold</code>.</div>
+          </div>
+        </div>
+      </details>
+
       <!-- Bottom: Top Flagged RFI Channels Table -->
       <div class="panel-card rfi-table-card">
         <div class="card-header">
@@ -460,7 +539,7 @@
               </tr>
             </thead>
             <tbody id="rfi-top-tbody">
-              <tr><td colspan="8" class="empty-state">Awaiting RFI mitigation telemetry...</td></tr>
+              <tr class="empty-row"><td colspan="8" class="empty-state">Awaiting RFI mitigation telemetry...</td></tr>
             </tbody>
           </table>
         </div>
@@ -535,7 +614,7 @@
                 </tr>
               </thead>
               <tbody id="sefd-beam-tbody">
-                <tr><td colspan="10" class="empty-state">Awaiting SEFD &amp; beam telemetry...</td></tr>
+                <tr class="empty-row"><td colspan="10" class="empty-state">Awaiting SEFD &amp; beam telemetry...</td></tr>
               </tbody>
             </table>
           </div>
@@ -674,6 +753,7 @@
               <span class="metric-item">Kurt: <strong id="ant-master-kurt">--</strong></span>
             </div>
             <button class="btn btn-xs btn-primary" id="btn-toggle-selected-mask">Mask Antenna #00</button>
+            <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="ant-master-card" title="Expand panel">⤢ Expand</button>
           </div>
         </div>
         <div class="ant-master-body">
@@ -697,7 +777,7 @@
       </div>
 
       <!-- 8x8 Physical Grid of 64 Antenna Elements -->
-      <div class="panel-card array-grid-card">
+      <div class="panel-card array-grid-card" id="array-grid-card">
         <div class="card-header">
           <div class="card-title-group">
             <h3>64-Antenna Aperture Masking Matrix (8×8 HiDPI Vector Elements)</h3>
@@ -712,6 +792,7 @@
             <span class="badge badge-xs status-clip-badge">● Clipping</span>
             <span class="badge badge-xs status-sat-badge">● Saturated</span>
             <span class="badge badge-xs status-masked-badge">● Masked / Blanked</span>
+            <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="array-grid-card" title="Expand panel">⤢ Expand</button>
           </div>
         </div>
         <div class="antenna-mask-canvas-wrap" id="antenna-mask-canvas-wrap">

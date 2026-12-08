@@ -486,3 +486,35 @@ def test_apply_routine_now_no_routine_returns_404(
         res = client.post("/api/routine/apply")
         assert res.status_code == 404
         assert res.json()["detail"] == "Routine not enabled"
+
+
+def test_static_assets_waterfall_css_and_js(app_and_poller) -> None:
+    app, _ = app_and_poller
+    with TestClient(app) as client:
+        index_res = client.get("/")
+        assert index_res.status_code == 200
+        assert 'class="empty-row"' in index_res.text
+        assert "waterfall-palette-select" in index_res.text
+        assert "waterfall-size-select" in index_res.text
+        assert "rfi-flag-guide" in index_res.text
+        assert "btn-expand-panel" in index_res.text
+        assert "spec-yscale-select" in index_res.text
+        assert "waterfall-scale-select" in index_res.text
+        assert "waterfall-cb-min" in index_res.text
+        assert "waterfall-cb-max" in index_res.text
+
+        css_res = client.get("/static/style.css")
+        assert css_res.status_code == 200
+        assert ".waterfall-canvas-wrap canvas" in css_res.text
+        assert "overflow-anchor: none;" in css_res.text
+        assert ".cividis-bar" in css_res.text
+        assert ".panel-expanded" in css_res.text
+
+        js_res = client.get("/static/app.js")
+        assert js_res.status_code == 200
+        assert "getSortedPhysicalAntennas" in js_res.text
+        assert "getWaterfallOffscreen" in js_res.text
+        assert "WATERFALL_LUTS" in js_res.text
+        assert "SHOULDER" in js_res.text
+        assert "SPEC_BLANK_THRESH_DB" in js_res.text
+        assert "computeWaterfallBounds" in js_res.text

@@ -238,7 +238,7 @@ class AntennaMetricItem(BaseModel):
     passband_power: float = 0.0
     robust_z_score: float = 0.0
     status: str = "nominal"
-    spectrum_db: list[float] = Field(default_factory=list)
+    spectrum_db: list[float | None] = Field(default_factory=list)
 
 
 class AntennaMaskStatus(BaseModel):
@@ -246,6 +246,7 @@ class AntennaMaskStatus(BaseModel):
 
     num_elements: int = 64
     num_antennas: int = 64
+    antenna_order: str | None = None
     auto_detect_enabled: bool = True
     blank_voltages_enabled: bool = True
     manual_mask: list[int] = Field(default_factory=list)

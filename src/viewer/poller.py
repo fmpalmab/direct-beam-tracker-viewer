@@ -85,7 +85,7 @@ class StatusPoller:
         self._latest_rfi_channels: RfiChannelsResponse | None = None
         self._latest_sefd: SefdSensitivitySummary | None = None
         self._latest_antenna_mask: AntennaMaskStatus | None = None
-        self._latest_antenna_spectra_db: list[list[float]] = []
+        self._latest_antenna_spectra_db: list[list[float | None]] = []
 
         self._history: dict[int, deque[BeamSample]] = defaultdict(
             lambda: deque(maxlen=self.history_len)
@@ -153,9 +153,9 @@ class StatusPoller:
         return self._latest_antenna_mask
 
     def antenna_spectrum(self, antenna_id: int) -> dict[str, Any]:
-        """Return per-antenna spectrum from cudaAntennaMaskCommand channel_power."""
+        """Return per-antenna spectrum (672-ch grid) keyed by physical_id."""
         aid = max(0, min(63, int(antenna_id)))
-        spec: list[float] = []
+        spec: list[float | None] = []
         if (
             self._latest_antenna_spectra_db
             and aid < len(self._latest_antenna_spectra_db)
@@ -173,28 +173,42 @@ class StatusPoller:
             base_db = 4.8 + 1.5 * np.sin(np.linspace(0, 3 * np.pi, N_CHAN_TOTAL))
             spec = np.round(base_db + rng.normal(0, 0.25, N_CHAN_TOTAL), 2).tolist()
 
-        peak_idx = int(np.argmax(spec)) if len(spec) > 0 else 0
-        peak_pwr = float(spec[peak_idx]) if len(spec) > 0 else 0.0
-        mean_pwr = float(np.mean(spec)) if len(spec) > 0 else 0.0
+        valid_pairs = [
+            (i, float(v))
+            for i, v in enumerate(spec)
+            if v is not None and np.isfinite(v)
+        ]
+        populated_channels = len(valid_pairs)
+        if populated_channels > 0:
+            peak_idx, peak_pwr = max(valid_pairs, key=lambda kv: kv[1])
+            mean_pwr = float(np.mean([v for _, v in valid_pairs]))
+        else:
+            peak_idx = 0
+            peak_pwr = 0.0
+            mean_pwr = 0.0
 
         if len(spec) == len(FREQUENCIES_ALL_MHZ):
             freqs = FREQUENCIES_ALL_MHZ
+        elif len(spec) == 84:
+            freqs = [round(300.0 + (i + 0.5) * (8 * CHANNEL_WIDTH_MHZ), 2) for i in range(84)]
         else:
-            freqs = [
-                round(300.0 + i * (201.6 / max(1, len(spec) - 1)), 2)
-                for i in range(len(spec))
-            ]
+            freqs = [round(300.0 + i * CHANNEL_WIDTH_MHZ, 2) for i in range(len(spec))]
 
-        phys_id: int | None = None
+        phys_id: int | None = aid
+        raw_id: int | None = None
         if self._latest_antenna_mask and aid < len(self._latest_antenna_mask.antennas):
-            phys_id = self._latest_antenna_mask.antennas[aid].physical_id
+            ant = self._latest_antenna_mask.antennas[aid]
+            phys_id = ant.physical_id if ant.physical_id is not None else aid
+            raw_id = ant.raw_id
 
         return {
             "antenna_id": aid,
             "physical_id": phys_id,
+            "raw_id": raw_id,
             "frequencies_mhz": freqs,
             "spectrum_db": spec,
             "num_channels": len(spec),
+            "populated_channels": populated_channels,
             "peak_freq_mhz": freqs[peak_idx] if peak_idx < len(freqs) else 300.0,
             "peak_power_db": round(peak_pwr, 2),
             "mean_power_db": round(mean_pwr, 2),
@@ -370,10 +384,17 @@ class StatusPoller:
         while self._running:
             t0 = time.monotonic()
             try:
-                buf_0, buf_1 = await asyncio.gather(
-                    self.client.get_inspect_frame("host_formed_beams_buffer_0"),
-                    self.client.get_inspect_frame("host_formed_beams_buffer_1"),
+                has_beam_power = bool(
+                    self._latest_direct_beam_power
+                    and self._latest_direct_beam_power.beam_power
                 )
+                if has_beam_power:
+                    buf_0, buf_1 = None, None
+                else:
+                    buf_0, buf_1 = await asyncio.gather(
+                        self.client.get_inspect_frame("host_formed_beams_buffer_0"),
+                        self.client.get_inspect_frame("host_formed_beams_buffer_1"),
+                    )
 
                 configured_beams = (
                     len(self._latest.beams)
@@ -562,18 +583,18 @@ class StatusPoller:
                 break
 
     def _make_synthetic_antenna_mask(self) -> AntennaMaskStatus:
-        """Generate nominal fallback AntennaMaskStatus for 64 antennas."""
+        """Generate nominal fallback AntennaMaskStatus sorted by physical_id (0..63)."""
         rng = np.random.default_rng(42)
         base_curve = 4.8 + 1.5 * np.sin(np.linspace(0, 3 * np.pi, 84))
         items = []
-        for i in range(64):
+        for p in range(64):
             noise = rng.normal(0, 0.25, 84)
             spec = np.round(base_curve + noise + rng.uniform(-0.5, 0.5), 2).tolist()
             items.append(
                 AntennaMetricItem(
-                    antenna_id=i,
-                    raw_id=i,
-                    physical_id=63 - i,
+                    antenna_id=p,
+                    raw_id=63 - p,
+                    physical_id=p,
                     enabled=True,
                     power_rms=round(3.1 + float(rng.uniform(-0.3, 0.3)), 3),
                     clip_fraction=0.001,
@@ -586,6 +607,7 @@ class StatusPoller:
         return AntennaMaskStatus(
             num_elements=64,
             num_antennas=64,
+            antenna_order="descending",
             auto_detect_enabled=True,
             blank_voltages_enabled=True,
             manual_mask=[1] * 64,
@@ -593,57 +615,101 @@ class StatusPoller:
             active_elements=64,
             masked_antennas=0,
             active_raw_elements=list(range(64)),
-            active_physical_antennas=list(range(63, -1, -1)),
+            active_physical_antennas=list(range(64)),
             antennas=items,
         )
+
+    def _normalize_antenna_mask(
+        self, mask_status: AntennaMaskStatus
+    ) -> dict[int, int]:
+        """Reorder mask_status.antennas by physical_id ascending and return raw->phys map."""
+        raw_to_phys: dict[int, int] = {}
+        if not mask_status.antennas:
+            return raw_to_phys
+
+        n_elem = max(len(mask_status.antennas), mask_status.num_elements, 64)
+        is_descending = (mask_status.antenna_order or "").lower() == "descending"
+        for ant in mask_status.antennas:
+            raw_id = ant.raw_id if ant.raw_id is not None else ant.antenna_id
+            if ant.physical_id is not None:
+                phys_id = ant.physical_id
+            elif is_descending:
+                phys_id = (n_elem - 1) - raw_id
+            else:
+                phys_id = raw_id
+            ant.raw_id = raw_id
+            ant.physical_id = phys_id
+            ant.antenna_id = phys_id
+            raw_to_phys[raw_id] = phys_id
+
+        mask_status.antennas.sort(key=lambda a: a.antenna_id)
+        return raw_to_phys
 
     def _extract_antenna_spectra(
         self,
         ch_pwr: AntennaChannelPowerResponse | None,
         mask_status: AntennaMaskStatus,
-    ) -> tuple[list[list[float]], list[list[float]]]:
-        """Convert AntennaChannelPowerResponse matrices into 672-ch and 84-bin dB spectra."""
+        raw_to_phys: dict[int, int] | None = None,
+    ) -> tuple[list[list[float | None]], list[list[float | None]]]:
+        """Convert AntennaChannelPowerResponse matrices into physical-ordered 672-ch and 84-bin dB spectra."""
         n_elem = max(64, len(mask_status.antennas))
         masked_set = {
             ant.antenna_id for ant in mask_status.antennas if not ant.enabled
         }
+        col_map = raw_to_phys or {}
 
-        sb_blocks: list[np.ndarray] = []
+        full_db = np.full((N_CHAN_TOTAL, n_elem), np.nan, dtype=np.float32)
+        has_any_subband = False
+
         if ch_pwr is not None and ch_pwr.subbands:
             for sb in sorted(ch_pwr.subbands, key=lambda s: s.freq_start_hz):
-                if sb.has_channel_power and sb.channel_power:
-                    arr = np.asarray(sb.channel_power, dtype=np.float32)
-                    if arr.ndim == 2 and arr.shape[0] > 0 and arr.shape[1] > 0:
-                        sb_blocks.append(arr)
+                if not (sb.has_channel_power and sb.channel_power):
+                    continue
+                arr = np.asarray(sb.channel_power, dtype=np.float32)
+                if arr.ndim != 2 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+                    continue
+                ch_offset = round(
+                    (sb.freq_start_hz * 1.0e-6 - 300.0) / CHANNEL_WIDTH_MHZ
+                )
+                ch_offset = max(0, min(N_CHAN_TOTAL, ch_offset))
+                n_copy = min(arr.shape[0], N_CHAN_TOTAL - ch_offset)
+                if n_copy <= 0:
+                    continue
+                sb_db = power_to_db(arr[:n_copy, :], floor_db=-30.0)
+                n_cols = min(sb_db.shape[1], n_elem)
+                for raw_col in range(n_cols):
+                    phys_col = col_map.get(raw_col, raw_col)
+                    if 0 <= phys_col < n_elem:
+                        full_db[ch_offset : ch_offset + n_copy, phys_col] = sb_db[
+                            :, raw_col
+                        ]
+                has_any_subband = True
 
-        if sb_blocks:
-            full_lin = (
-                np.concatenate(sb_blocks, axis=0)
-                if len(sb_blocks) > 1
-                else sb_blocks[0]
-            )
-            full_db = power_to_db(full_lin, floor_db=-30.0)  # (n_freq, n_elem)
-            n_freq, actual_elem = full_db.shape
-            if actual_elem < n_elem:
-                pad = np.full((n_freq, n_elem - actual_elem), -30.0, dtype=np.float32)
-                full_db = np.hstack([full_db, pad])
+        if has_any_subband:
             for m_id in masked_set:
                 if 0 <= m_id < n_elem:
-                    full_db[:, m_id] = -30.0
+                    pop_mask = ~np.isnan(full_db[:, m_id])
+                    full_db[pop_mask, m_id] = -30.0
 
-            full_list = np.round(full_db.T, 2).tolist()
+            full_rounded = np.round(full_db.T, 2)  # (n_elem, 672)
+            full_list: list[list[float | None]] = [
+                [float(v) if np.isfinite(v) else None for v in row]
+                for row in full_rounded
+            ]
+
             num_bins = 84
-            bin_sz = max(1, n_freq // num_bins)
-            if n_freq >= num_bins and bin_sz > 1:
-                mini = (
-                    full_db[: num_bins * bin_sz]
-                    .reshape(num_bins, bin_sz, n_elem)
-                    .mean(axis=1)
-                    .T
-                )
-                mini_list = np.round(mini, 2).tolist()
-            else:
-                mini_list = np.round(full_db.T, 2).tolist()
+            bin_sz = N_CHAN_TOTAL // num_bins  # 8
+            reshaped = full_db[: num_bins * bin_sz].reshape(num_bins, bin_sz, n_elem)
+            mini_list: list[list[float | None]] = []
+            for p in range(n_elem):
+                p_bins: list[float | None] = []
+                for b in range(num_bins):
+                    sl = reshaped[b, :, p]
+                    finite = sl[np.isfinite(sl)]
+                    p_bins.append(
+                        round(float(np.mean(finite)), 2) if finite.size > 0 else None
+                    )
+                mini_list.append(p_bins)
             return full_list, mini_list
 
         # Fallback: realistic deterministic spectra when channel_power isn't populated
@@ -656,10 +722,10 @@ class StatusPoller:
         for i in range(n_elem):
             if i in masked_set:
                 full_mat[i, :] = 0.0
-        full_list = np.round(full_mat, 2).tolist()
+        full_list_fb: list[list[float | None]] = np.round(full_mat, 2).tolist()
         mini_mat = full_mat.reshape(n_elem, 84, N_CHAN_TOTAL // 84).mean(axis=2)
-        mini_list = np.round(mini_mat, 2).tolist()
-        return full_list, mini_list
+        mini_list_fb: list[list[float | None]] = np.round(mini_mat, 2).tolist()
+        return full_list_fb, mini_list_fb
 
     async def _antenna_mask_loop(self) -> None:
         """1 Hz loop polling antenna mask status and per-antenna channel power spectra."""
@@ -684,6 +750,8 @@ class StatusPoller:
                     else:
                         mask_status = self._latest_antenna_mask
 
+                raw_to_phys = self._normalize_antenna_mask(mask_status)
+
                 ch_pwr = (
                     res_ch_pwr
                     if isinstance(res_ch_pwr, AntennaChannelPowerResponse)
@@ -700,13 +768,13 @@ class StatusPoller:
                     mask_status.masked_antennas = len(masked_set)
 
                 full_specs, mini_specs = self._extract_antenna_spectra(
-                    ch_pwr, mask_status
+                    ch_pwr, mask_status, raw_to_phys
                 )
                 self._latest_antenna_spectra_db = full_specs
                 for i, ant in enumerate(mask_status.antennas):
                     if i < len(mini_specs):
                         ant.spectrum_db = (
-                            [0.0] * len(mini_specs[i])
+                            [None if v is None else 0.0 for v in mini_specs[i]]
                             if not ant.enabled
                             else mini_specs[i]
                         )

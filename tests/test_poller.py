@@ -336,3 +336,81 @@ async def test_poller_offline_rfi_and_mask_synthetic_fallback() -> None:
     poller.unsubscribe_sefd(sefd_q)
     poller.unsubscribe_antenna_mask(mask_q)
     await poller.stop()
+
+
+@pytest.mark.asyncio
+async def test_poller_antenna_mask_descending_physical_order_and_single_subband_no_stretch() -> None:
+    client = AsyncMock(spec=TrackerClient)
+    client.get_status.side_effect = httpx.ConnectError("unused")
+    client.get_rfi_status.side_effect = httpx.ConnectError("unused")
+    client.get_rfi_channels.side_effect = httpx.ConnectError("unused")
+
+    # Kotekan sends descending raw_id -> physical_id = 63 - raw_id
+    client.get_antenna_mask_status.return_value = AntennaMaskStatus(
+        num_elements=64,
+        antenna_order="descending",
+        antennas=[
+            AntennaMetricItem(
+                antenna_id=raw_id,
+                raw_id=raw_id,
+                physical_id=63 - raw_id,
+                enabled=True,
+                power_rms=2.5 if raw_id == 13 else 0.5,
+                status="HEALTHY",
+            )
+            for raw_id in range(64)
+        ],
+    )
+
+    # Only SB0 (300.0 - 400.5 MHz, 336 ch) populated; put strong MUOS-like tone at ch 240 (372.0 MHz) on raw_id=13 (phys_id=50)
+    sb0_mat = [[1.0] * 64 for _ in range(336)]
+    sb0_mat[240][13] = 20.0  # 13.01 dB at 372.0 MHz on physical_id=50
+
+    client.get_antenna_channel_power.return_value = AntennaChannelPowerResponse(
+        num_elements=64,
+        subbands=[
+            AntennaChannelPowerSubband(
+                subband=0,
+                freq_start_hz=300.0e6,
+                num_local_freq=336,
+                has_channel_power=True,
+                channel_power=sb0_mat,
+            ),
+            AntennaChannelPowerSubband(
+                subband=1,
+                freq_start_hz=400.8e6,
+                num_local_freq=0,
+                has_channel_power=False,
+                channel_power=[],
+            ),
+        ],
+    )
+
+    poller = StatusPoller(client=client, interval=0.2, spectrometer_interval=0.2)
+    mask_q = poller.subscribe_antenna_mask()
+    await poller.start()
+
+    mask_item = await asyncio.wait_for(mask_q.get(), timeout=1.5)
+    assert mask_item.antennas[0].physical_id == 0
+    assert mask_item.antennas[0].raw_id == 63
+    assert mask_item.antennas[50].physical_id == 50
+    assert mask_item.antennas[50].raw_id == 13
+    assert len(mask_item.antennas[50].spectrum_db) == 84
+    assert all(v is not None for v in mask_item.antennas[50].spectrum_db[:42])
+    assert all(v is None for v in mask_item.antennas[50].spectrum_db[42:])
+
+    spec50 = poller.antenna_spectrum(50)
+    assert spec50["physical_id"] == 50
+    assert spec50["raw_id"] == 13
+    assert spec50["num_channels"] == 672
+    assert spec50["populated_channels"] == 336
+    assert spec50["frequencies_mhz"][0] == pytest.approx(300.0, abs=0.05)
+    assert spec50["frequencies_mhz"][335] == pytest.approx(400.5, abs=0.05)
+    assert spec50["frequencies_mhz"][336] == pytest.approx(400.8, abs=0.05)
+    assert spec50["frequencies_mhz"][-1] == pytest.approx(501.3, abs=0.05)
+    assert spec50["peak_freq_mhz"] == pytest.approx(372.0, abs=0.35)
+    assert spec50["spectrum_db"][240] == pytest.approx(13.01, abs=0.05)
+    assert all(v is None for v in spec50["spectrum_db"][336:])
+
+    poller.unsubscribe_antenna_mask(mask_q)
+    await poller.stop()

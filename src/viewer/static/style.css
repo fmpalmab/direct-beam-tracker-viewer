@@ -44,6 +44,7 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-anchor: none;
 }
 
 .monospace {
@@ -282,6 +283,7 @@ body {
 .main-content {
   flex: 1;
   padding: 16px 20px;
+  overflow-anchor: none;
 }
 
 .tab-panel {
@@ -355,9 +357,25 @@ body {
   color: var(--accent-cyan);
 }
 
-.coords-display {
+.card-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.control-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
   color: var(--text-dim);
+}
+
+.btn-expand-panel.active {
+  background-color: rgba(0, 229, 255, 0.16);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
 }
 
 .canvas-wrap {
@@ -395,6 +413,8 @@ body {
 
 /* HiDPI-safe canvas sizing: explicit height stops resizeHiDPICanvas()
    from compounding the layout height each frame. */
+.canvas-wrap > canvas,
+.waterfall-canvas-wrap canvas,
 #sky-canvas,
 #spectrometer-canvas,
 #waterfall-canvas,
@@ -511,6 +531,18 @@ body {
   background: linear-gradient(to right, #440154, #3b528b, #21918c, #5ec962, #fde725);
 }
 
+.cividis-bar {
+  background: linear-gradient(to right, #00204d, #2c456e, #666970, #a59c74, #fde737);
+}
+
+.plasma-bar {
+  background: linear-gradient(to right, #0d0887, #7e03a8, #cc4778, #f89540, #f0f921);
+}
+
+.grayscale-bar {
+  background: linear-gradient(to right, #090c14, #4b5563, #9ca3af, #e5e7eb, #ffffff);
+}
+
 .inferno-bar {
   background: linear-gradient(to right, #000004, #57106e, #bb3754, #f98e09, #fcffa4);
 }
@@ -554,6 +586,7 @@ body {
 
 .table-responsive {
   overflow-x: auto;
+  overflow-anchor: none;
 }
 
 .data-table {
@@ -921,6 +954,7 @@ body {
   grid-template-columns: repeat(8, 1fr);
   gap: 10px;
   padding: 4px;
+  overflow-anchor: none;
 }
 
 @media (max-width: 1100px) {
@@ -1072,7 +1106,7 @@ body {
 .ant-master-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 150px;
+  height: 240px;
   background: #05080f;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
@@ -1249,14 +1283,14 @@ body {
   grid-template-areas:
     "seam-dock seam-dock"
     "line-spec waterfalls";
-  gap: 12px;
-  height: calc(100vh - 132px);
-  min-height: 580px;
+  gap: 14px;
+  height: auto;
+  min-height: calc(100vh - 132px);
 }
 
 .seam-dock {
   grid-area: seam-dock;
-  max-height: 230px;
+  max-height: 290px;
   padding: 10px 14px;
 }
 
@@ -1290,7 +1324,7 @@ body {
 .seam-table-wrap {
   flex: 1;
   overflow-y: auto;
-  max-height: 155px;
+  max-height: 210px;
 }
 
 .seam-table th,
@@ -1333,7 +1367,8 @@ body {
 .line-spec-panel .spec-canvas-wrap {
   flex: 1;
   width: 100%;
-  min-height: 0;
+  min-height: 440px;
+  height: 480px;
 }
 
 .spec-footer-wrap {
@@ -1349,13 +1384,14 @@ body {
   grid-area: waterfalls;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: 520px;
   overflow: hidden;
 }
 
 .waterfalls-stack-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   min-height: 0;
   padding-right: 2px;
 }
@@ -1395,7 +1431,7 @@ body {
 
 .waterfall-strip .waterfall-canvas-wrap {
   width: 100%;
-  height: 105px;
+  height: var(--wf-strip-height, 210px);
 }
 
 .shared-freq-axis-wrap {
@@ -1461,7 +1497,7 @@ body {
 
 .rfi-canvas-wrap {
   width: 100%;
-  height: 360px;
+  height: 420px;
 }
 
 .rfi-legend-footer {
@@ -1530,6 +1566,66 @@ body {
   background: rgba(245, 158, 11, 0.16);
   color: #fcd34d;
   border-color: rgba(245, 158, 11, 0.38);
+}
+
+.rfi-flag-badge.shoulder {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.rfi-flag-guide {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.rfi-flag-guide summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--accent-cyan);
+  user-select: none;
+}
+
+.rfi-flag-guide-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+@media (max-width: 1280px) {
+  .rfi-flag-guide-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.rfi-flag-guide-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.rfi-flag-guide-item strong {
+  color: var(--text-highlight);
+}
+
+.rfi-flag-guide-item code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent-cyan);
 }
 
 /* ========================================================================== */
@@ -1663,9 +1759,33 @@ body {
 .antenna-mask-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 520px;
+  height: 620px;
   background: #050811;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
+}
+
+/* Full-Viewport Panel Expand / Maximize Overlay */
+.panel-expanded {
+  position: fixed !important;
+  inset: 14px;
+  z-index: 500;
+  height: calc(100vh - 28px) !important;
+  max-height: none !important;
+  overflow-y: auto;
+  box-shadow: 0 0 0 100vmax rgba(4, 7, 13, 0.82), 0 12px 40px rgba(0, 0, 0, 0.75);
+}
+
+.panel-expanded .spec-canvas-wrap,
+.panel-expanded .rfi-canvas-wrap,
+.panel-expanded .ant-master-canvas-wrap,
+.panel-expanded .antenna-mask-canvas-wrap {
+  height: calc(100vh - 180px) !important;
+  min-height: 480px;
+}
+
+.panel-expanded .waterfalls-stack-scroll {
+  max-height: none;
+  flex: 1;
 }

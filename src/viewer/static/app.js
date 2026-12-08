@@ -20,13 +20,14 @@
   };
 
   const RFI_FLAG_DEFS = [
-    { bit: 1 << 0, label: 'SK_IMP', cls: '' },
-    { bit: 1 << 1, label: 'SK_CW', cls: '' },
-    { bit: 1 << 2, label: 'BURST', cls: 'burst' },
-    { bit: 1 << 3, label: 'FREQ_MAD', cls: 'burst' },
-    { bit: 1 << 4, label: 'NOTCH', cls: 'notch' },
-    { bit: 1 << 5, label: 'SAT_CLIP', cls: '' },
-    { bit: 1 << 6, label: 'SIR', cls: 'burst' }
+    { bit: 1 << 0, label: 'SK_IMP', cls: '', desc: 'Spectral Kurtosis > upper Gaussian threshold (impulsive burst)', param: 'Spectral Kurtosis (SK) / SK σ Threshold' },
+    { bit: 1 << 1, label: 'SK_CW', cls: '', desc: 'Spectral Kurtosis < lower Gaussian threshold (CW tone)', param: 'Spectral Kurtosis (SK) / SK σ Threshold' },
+    { bit: 1 << 2, label: 'BURST', cls: 'burst', desc: 'Temporal chunk power spike vs frame median/EMA', param: 'Time Burst MAD / Burst σ Threshold / EMA α' },
+    { bit: 1 << 3, label: 'FREQ_MAD', cls: 'burst', desc: 'Channel outlier vs sliding local passband window', param: 'Passband Freq MAD / Freq MAD σ Threshold / Half-Width' },
+    { bit: 1 << 4, label: 'NOTCH', cls: 'notch', desc: 'Inside configured static notch MHz band (e.g. MUOS)', param: 'Static Notch Bands (MHz)' },
+    { bit: 1 << 5, label: 'SAT_CLIP', cls: '', desc: 'Excessive 4-bit ADC [-7, +7] saturation fraction', param: 'ADC ±7 Saturation Check / Saturation Fraction' },
+    { bit: 1 << 6, label: 'SIR', cls: 'burst', desc: '1D morphological Scale-Invariant Rank burst expansion', param: '1D Morphology SIR toggle' },
+    { bit: 1 << 7, label: 'SHOULDER', cls: 'shoulder', desc: 'Conditional frequency-shoulder dilation adjacent to RFI', param: 'Kotekan YAML shoulder_sigma_threshold' }
   ];
 
   // --- Global Application State ---
@@ -50,10 +51,15 @@
   let selectedBeamId = 0;
   let beamTrails = {};
   let specViewMode = 'all';
+  let specYScaleMode = 'auto';
+  const SPEC_BLANK_THRESH_DB = -50.0;
   let trackerSpecMode = 'overlay'; // 'overlay' | 'small-mult'
   let specHover = { active: false, cssX: 0, cssY: 0 };
   let waterfallHistoriesByBeam = {};
   let waterfallFilterMode = 'all';
+  let waterfallPalette = 'cividis';
+  let waterfallScaleMode = 'sync';
+  let waterfallStripHeight = 210;
   const MAX_WATERFALL_ROWS = 90;
 
   // Tab 2 (RFI Mitigation) State
@@ -69,6 +75,14 @@
   let selectedAntennaId = 0;
   let masterAntennaHoverInfo = null;
   let hoveredAntennaTile = -1;
+  let antSpecFetchSeq = 0;
+
+  // Render Coalescing & DOM Reuse State
+  const scheduledRenders = new Map();
+  const waterfallOffscreenByBeam = {};
+  const antennaCardPool = [];
+  let lastBeamSelectSig = '';
+  let lastSpecLegendSig = '';
 
   // --- DOM References ---
   const utcClockEl = document.getElementById('utc-clock');
@@ -84,10 +98,17 @@
   const cursorCoords = document.getElementById('cursor-coords');
   const specCanvas = document.getElementById('spectrometer-canvas');
   const specViewSelect = document.getElementById('spec-view-select');
+  const specYScaleSelect = document.getElementById('spec-yscale-select');
   const specResetZoomBtn = document.getElementById('spec-reset-zoom-btn');
   const specCursorReadout = document.getElementById('spec-cursor-readout');
   const specLegend = document.getElementById('spec-legend');
   const specStats = document.getElementById('spec-stats');
+  const waterfallPaletteSelect = document.getElementById('waterfall-palette-select');
+  const waterfallScaleSelect = document.getElementById('waterfall-scale-select');
+  const waterfallSizeSelect = document.getElementById('waterfall-size-select');
+  const waterfallColorbar = document.getElementById('waterfall-colorbar');
+  const waterfallCbMin = document.getElementById('waterfall-cb-min');
+  const waterfallCbMax = document.getElementById('waterfall-cb-max');
   const waterfallBeamSelect = document.getElementById('waterfall-beam-select');
   const waterfallClearBtn = document.getElementById('waterfall-clear-btn');
   const numBeamsSelect = document.getElementById('num-beams-select');
@@ -180,21 +201,30 @@
   const antMasterCanvas = document.getElementById('ant-master-canvas');
   const antMasterHover = document.getElementById('ant-master-hover');
 
-  // --- HiDPI Canvas Utility ---
+  // --- HiDPI Canvas & Render Coalescing Utilities ---
+  function scheduleRender(key, fn) {
+    if (scheduledRenders.has(key)) return;
+    const id = requestAnimationFrame(() => {
+      scheduledRenders.delete(key);
+      fn();
+    });
+    scheduledRenders.set(key, id);
+  }
+
   function resizeHiDPICanvas(canvas) {
     if (!canvas) return null;
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) return null;
 
-    const targetW = Math.round(rect.width * dpr);
-    const targetH = Math.round(rect.height * dpr);
+    const targetW = Math.max(1, Math.min(4096, Math.round(rect.width * dpr)));
+    const targetH = Math.max(1, Math.min(4096, Math.round(rect.height * dpr)));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
     const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(targetW / rect.width, 0, 0, targetH / rect.height, 0, 0);
     ctx.imageSmoothingEnabled = false;
     return { ctx, width: rect.width, height: rect.height, dpr };
   }
@@ -231,6 +261,60 @@
     return [r, g, b];
   }
 
+  function buildGradientLut(stops) {
+    const lut = new Uint8ClampedArray(256 * 4);
+    const nSeg = stops.length - 1;
+    for (let i = 0; i < 256; i++) {
+      const u = (i / 255) * nSeg;
+      const idx = Math.min(nSeg - 1, Math.floor(u));
+      const f = u - idx;
+      const c0 = stops[idx];
+      const c1 = stops[idx + 1];
+      lut[i * 4] = Math.round(c0[0] + f * (c1[0] - c0[0]));
+      lut[i * 4 + 1] = Math.round(c0[1] + f * (c1[1] - c0[1]));
+      lut[i * 4 + 2] = Math.round(c0[2] + f * (c1[2] - c0[2]));
+      lut[i * 4 + 3] = 255;
+    }
+    return lut;
+  }
+
+  const WATERFALL_LUTS = {
+    cividis: buildGradientLut([
+      [0, 32, 77], [42, 63, 109], [87, 92, 110], [125, 124, 120],
+      [166, 156, 117], [211, 193, 100], [253, 231, 55]
+    ]),
+    viridis: (() => {
+      const lut = new Uint8ClampedArray(256 * 4);
+      for (let i = 0; i < 256; i++) {
+        const [r, g, b] = viridisColor(i / 255);
+        lut[i * 4] = r;
+        lut[i * 4 + 1] = g;
+        lut[i * 4 + 2] = b;
+        lut[i * 4 + 3] = 255;
+      }
+      return lut;
+    })(),
+    inferno: buildGradientLut([
+      [0, 0, 4], [59, 15, 112], [140, 41, 129], [222, 73, 104],
+      [254, 159, 109], [252, 253, 191]
+    ]),
+    plasma: buildGradientLut([
+      [13, 8, 135], [106, 0, 168], [177, 42, 144], [225, 100, 98],
+      [252, 166, 54], [240, 249, 33]
+    ]),
+    grayscale: buildGradientLut([
+      [9, 12, 20], [75, 85, 99], [156, 163, 175], [229, 231, 235], [255, 255, 255]
+    ])
+  };
+
+  function collapseAllPanels() {
+    document.querySelectorAll('.panel-expanded').forEach(p => p.classList.remove('panel-expanded'));
+    document.querySelectorAll('.btn-expand-panel').forEach(btn => {
+      btn.classList.remove('active');
+      btn.textContent = '⤢ Expand';
+    });
+  }
+
   // --- Tab Router ---
   function initTabRouter() {
     const tabButtons = document.querySelectorAll('.nav-tab');
@@ -238,6 +322,7 @@
       btn.addEventListener('click', () => {
         const targetTab = btn.getAttribute('data-tab');
         if (targetTab === activeTab) return;
+        collapseAllPanels();
         activeTab = targetTab;
 
         tabButtons.forEach(b => b.classList.remove('active'));
@@ -258,14 +343,31 @@
 
   function renderActiveTabCanvases() {
     if (activeTab === 'tab-tracker') {
+      if (currentStatus) {
+        updateBeamSelects(currentStatus.beams || []);
+        renderBeamTable(currentStatus.beams || []);
+      }
+      if (latestSpectrometer && latestSpectrometer.beams) {
+        updateSpectrometerViewSelect(latestSpectrometer.beams);
+        renderSpectrometerFooter(latestSpectrometer.beams);
+      }
       drawSkyMap();
       drawSpectrometer();
       drawMultiWaterfalls();
     } else if (activeTab === 'tab-rfi') {
+      renderRfiPanel();
       drawRfiSpectrum();
     } else if (activeTab === 'tab-sefd') {
+      if (currentStatus) {
+        if (sefdLstReadout && currentStatus.current_lst_hours !== null && currentStatus.current_lst_hours !== undefined) {
+          sefdLstReadout.textContent = `LST: ${currentStatus.current_lst_hours.toFixed(3)} h`;
+        }
+        syncCalTaperControls(currentStatus);
+      }
       if (latestSefd) renderSefdSummary(latestSefd);
     } else if (activeTab === 'tab-array') {
+      if (latestAntennaMask) renderArrayBadges(latestAntennaMask);
+      refreshSelectedAntennaSpectrum();
       drawMasterAntennaSpectrometer();
       renderArrayGrid();
     }
@@ -391,22 +493,21 @@
     const activeAnts = status.active_antennas !== undefined ? status.active_antennas : 64;
     if (activeElementsSummary) activeElementsSummary.textContent = `${activeAnts} / 64`;
 
-    if (numBeamsSelect && document.activeElement !== numBeamsSelect) {
-      numBeamsSelect.value = activeBeams;
-    }
-    if (interpToggle) {
-      interpToggle.checked = !!status.subframe_interpolation_enabled;
-    }
-    if (sefdLstReadout && status.current_lst_hours !== null && status.current_lst_hours !== undefined) {
-      sefdLstReadout.textContent = `LST: ${status.current_lst_hours.toFixed(3)} h`;
-    }
-
-    syncCalTaperControls(status);
-    updateBeamSelects(status.beams || []);
-    renderBeamTable(status.beams || []);
-
     if (activeTab === 'tab-tracker') {
-      requestAnimationFrame(drawSkyMap);
+      if (numBeamsSelect && document.activeElement !== numBeamsSelect) {
+        numBeamsSelect.value = activeBeams;
+      }
+      if (interpToggle) {
+        interpToggle.checked = !!status.subframe_interpolation_enabled;
+      }
+      updateBeamSelects(status.beams || []);
+      renderBeamTable(status.beams || []);
+      scheduleRender('sky-map', drawSkyMap);
+    } else if (activeTab === 'tab-sefd') {
+      if (sefdLstReadout && status.current_lst_hours !== null && status.current_lst_hours !== undefined) {
+        sefdLstReadout.textContent = `LST: ${status.current_lst_hours.toFixed(3)} h`;
+      }
+      syncCalTaperControls(status);
     }
   }
 
@@ -426,7 +527,7 @@
       routineSummary.className = 'routine-badge on';
     }
 
-    if (currentStatus && currentStatus.beams) {
+    if (activeTab === 'tab-tracker' && currentStatus && currentStatus.beams) {
       renderBeamTable(currentStatus.beams);
       updateBeamSelects(currentStatus.beams);
     }
@@ -435,9 +536,6 @@
   function handleSpectrometerUpdate(specData) {
     if (!specData || !specData.beams) return;
     latestSpectrometer = specData;
-
-    updateSpectrometerViewSelect(specData.beams);
-    renderSpectrometerFooter(specData.beams);
 
     Object.keys(specData.beams).forEach(id => {
       const bObj = specData.beams[id];
@@ -453,16 +551,41 @@
       }
     });
 
-    if (currentStatus && currentStatus.beams) {
-      renderBeamTable(currentStatus.beams);
-    }
-
     if (activeTab === 'tab-tracker') {
-      requestAnimationFrame(() => {
+      updateSpectrometerViewSelect(specData.beams);
+      renderSpectrometerFooter(specData.beams);
+      if (currentStatus && currentStatus.beams) {
+        renderBeamTable(currentStatus.beams);
+      }
+      scheduleRender('tracker-spec', () => {
         drawSpectrometer();
         drawMultiWaterfalls();
       });
     }
+  }
+
+  function renderRfiPanel() {
+    if (!latestRfiStatus) return;
+    if (rfiStageBadge) {
+      rfiStageBadge.textContent = latestRfiStatus.enabled ? 'ENABLED' : 'BYPASSED';
+      rfiStageBadge.className = `metric-val monospace ${latestRfiStatus.enabled ? 'success' : 'warning'}`;
+    }
+    if (rfiBlankingBadge) {
+      rfiBlankingBadge.textContent = latestRfiStatus.blank_voltages_enabled ? 'IN-PLACE' : 'SHADOW';
+    }
+    if (rfiFlaggedCount) {
+      rfiFlaggedCount.textContent = `${latestRfiStatus.flagged_channels} / ${latestRfiStatus.total_channels || 672}`;
+    }
+    if (rfiOverallPct) {
+      rfiOverallPct.textContent = `${((latestRfiStatus.overall_flagged_chunk_fraction || 0) * 100).toFixed(2)}%`;
+    }
+    const nNotches = (latestRfiStatus.static_notch_bands_mhz || []).length;
+    if (rfiNotchesCount) {
+      rfiNotchesCount.textContent = `${nNotches} band${nNotches === 1 ? '' : 's'}`;
+    }
+
+    populateRfiControls(latestRfiStatus);
+    renderRfiTopTable(latestRfiStatus.top_rfi_channels || []);
   }
 
   function handleRfiUpdate(payload) {
@@ -473,47 +596,24 @@
     if (status) latestRfiStatus = status;
     if (channels) latestRfiChannels = channels;
 
-    if (latestRfiStatus) {
-      if (rfiStageBadge) {
-        rfiStageBadge.textContent = latestRfiStatus.enabled ? 'ENABLED' : 'BYPASSED';
-        rfiStageBadge.className = `metric-val monospace ${latestRfiStatus.enabled ? 'success' : 'warning'}`;
-      }
-      if (rfiBlankingBadge) {
-        rfiBlankingBadge.textContent = latestRfiStatus.blank_voltages_enabled ? 'IN-PLACE' : 'SHADOW';
-      }
-      if (rfiFlaggedCount) {
-        rfiFlaggedCount.textContent = `${latestRfiStatus.flagged_channels} / ${latestRfiStatus.total_channels || 672}`;
-      }
-      if (rfiOverallPct) {
-        rfiOverallPct.textContent = `${((latestRfiStatus.overall_flagged_chunk_fraction || 0) * 100).toFixed(2)}%`;
-      }
-      const nNotches = (latestRfiStatus.static_notch_bands_mhz || []).length;
-      if (rfiNotchesCount) {
-        rfiNotchesCount.textContent = `${nNotches} band${nNotches === 1 ? '' : 's'}`;
-      }
-
-      populateRfiControls(latestRfiStatus);
-      renderRfiTopTable(latestRfiStatus.top_rfi_channels || []);
-    }
-
     if (activeTab === 'tab-rfi') {
-      requestAnimationFrame(drawRfiSpectrum);
+      renderRfiPanel();
+      scheduleRender('rfi-spec', drawRfiSpectrum);
     }
   }
 
   function handleSefdUpdate(sefd) {
     if (!sefd) return;
     latestSefd = sefd;
-    renderSefdSummary(sefd);
+    if (activeTab === 'tab-sefd') {
+      renderSefdSummary(sefd);
+    }
   }
 
-  function handleAntennaMaskUpdate(maskStatus) {
+  function renderArrayBadges(maskStatus) {
     if (!maskStatus) return;
-    latestAntennaMask = maskStatus;
-
     if (rfActiveBadge) rfActiveBadge.textContent = `${maskStatus.active_antennas} / ${maskStatus.num_antennas || 64}`;
     if (rfMaskedBadge) rfMaskedBadge.textContent = `${maskStatus.masked_antennas} / ${maskStatus.num_antennas || 64}`;
-    if (activeElementsSummary) activeElementsSummary.textContent = `${maskStatus.active_antennas} / 64`;
 
     if (rfAutodetectBadge) {
       const enabled = !!maskStatus.auto_detect_enabled;
@@ -528,10 +628,17 @@
     if (rfBlankingBadge) {
       rfBlankingBadge.textContent = maskStatus.blank_voltages_enabled ? 'RTX 5090 IN-PLACE' : 'OFF';
     }
+  }
+
+  function handleAntennaMaskUpdate(maskStatus) {
+    if (!maskStatus) return;
+    latestAntennaMask = maskStatus;
+    if (activeElementsSummary) activeElementsSummary.textContent = `${maskStatus.active_antennas} / 64`;
 
     if (activeTab === 'tab-array') {
+      renderArrayBadges(maskStatus);
       refreshSelectedAntennaSpectrum();
-      requestAnimationFrame(() => {
+      scheduleRender('array-tab', () => {
         drawMasterAntennaSpectrometer();
         renderArrayGrid();
       });
@@ -543,12 +650,16 @@
   // ==========================================================================
   function updateBeamSelects(beams) {
     if (!lmBeamSelect || !celBeamSelect) return;
+    const ids = beams.length > 0 ? beams.map(b => b.beam_id) : [0];
+    const sig = ids.map(id => `${id}:${beamName(id) || ''}`).join('|');
+    if (sig === lastBeamSelectSig) return;
+    lastBeamSelectSig = sig;
+
     const prevLm = lmBeamSelect.value;
     const prevCel = celBeamSelect.value;
-    lmBeamSelect.innerHTML = '';
-    celBeamSelect.innerHTML = '';
+    const fragLm = document.createDocumentFragment();
+    const fragCel = document.createDocumentFragment();
 
-    const ids = beams.length > 0 ? beams.map(b => b.beam_id) : [0];
     ids.forEach(id => {
       const name = beamName(id);
       const text = `Beam ${id}${name ? ' — ' + name : ''}`;
@@ -556,29 +667,89 @@
       const optLm = document.createElement('option');
       optLm.value = id;
       optLm.textContent = text;
-      lmBeamSelect.appendChild(optLm);
+      fragLm.appendChild(optLm);
 
       const optCel = document.createElement('option');
       optCel.value = id;
       optCel.textContent = text;
-      celBeamSelect.appendChild(optCel);
+      fragCel.appendChild(optCel);
     });
+
+    lmBeamSelect.replaceChildren(fragLm);
+    celBeamSelect.replaceChildren(fragCel);
 
     if (ids.includes(parseInt(prevLm, 10))) lmBeamSelect.value = prevLm;
     if (ids.includes(parseInt(prevCel, 10))) celBeamSelect.value = prevCel;
   }
 
+  function createBeamTableRow() {
+    const tr = document.createElement('tr');
+    const cId = document.createElement('td');
+    cId.style.fontWeight = '700';
+
+    const cAlias = document.createElement('td');
+    const aliasStrong = document.createElement('strong');
+    const aliasLabel = document.createElement('span');
+    aliasLabel.className = 'status-label';
+    aliasLabel.textContent = 'Steered';
+    cAlias.appendChild(aliasStrong);
+
+    const cRaDec = document.createElement('td');
+    const cAzEl = document.createElement('td');
+    const cLm = document.createElement('td');
+
+    const cSeam = document.createElement('td');
+    const seamSpan = document.createElement('span');
+    seamSpan.className = 'monospace';
+    cSeam.appendChild(seamSpan);
+
+    const cPeak = document.createElement('td');
+    const peakSpan = document.createElement('span');
+    peakSpan.className = 'monospace highlight';
+    cPeak.appendChild(peakSpan);
+
+    const cStatus = document.createElement('td');
+    const statusBadge = document.createElement('span');
+    statusBadge.className = 'badge badge-xs status-nominal-badge';
+    statusBadge.textContent = 'TRACK';
+    cStatus.appendChild(statusBadge);
+
+    const cAction = document.createElement('td');
+    const steerBtn = document.createElement('button');
+    steerBtn.className = 'btn btn-xs btn-outline btn-steer-action';
+    steerBtn.textContent = 'Steer';
+    cAction.appendChild(steerBtn);
+
+    tr.append(cId, cAlias, cRaDec, cAzEl, cLm, cSeam, cPeak, cStatus, cAction);
+    tr._cells = { cId, cAlias, aliasStrong, aliasLabel, cRaDec, cAzEl, cLm, seamSpan, peakSpan, steerBtn };
+    return tr;
+  }
+
   function renderBeamTable(beams) {
     if (!beamTableBody) return;
     if (!beams || beams.length === 0) {
-      beamTableBody.innerHTML = '<tr><td colspan="9" class="empty-state">No active tracked beams</td></tr>';
+      if (!beamTableBody.querySelector('tr.empty-row')) {
+        beamTableBody.innerHTML = '<tr class="empty-row"><td colspan="9" class="empty-state">No active tracked beams</td></tr>';
+      }
       return;
     }
 
-    beamTableBody.innerHTML = '';
-    beams.forEach(b => {
-      const tr = document.createElement('tr');
-      if (b.beam_id === selectedBeamId) tr.classList.add('selected');
+    const emptyRow = beamTableBody.querySelector('tr.empty-row');
+    if (emptyRow) emptyRow.remove();
+    Array.from(beamTableBody.children).forEach(r => { if (!r._cells) r.remove(); });
+
+    while (beamTableBody.children.length > beams.length) {
+      beamTableBody.lastElementChild.remove();
+    }
+    while (beamTableBody.children.length < beams.length) {
+      beamTableBody.appendChild(createBeamTableRow());
+    }
+
+    beams.forEach((b, idx) => {
+      const tr = beamTableBody.children[idx];
+      const cells = tr._cells;
+      tr.dataset.beamId = String(b.beam_id);
+      tr.classList.toggle('selected', b.beam_id === selectedBeamId);
 
       const color = BEAM_COLORS[b.beam_id % BEAM_COLORS.length];
       const name = beamName(b.beam_id);
@@ -607,28 +778,24 @@
         }
       }
 
-      tr.innerHTML = `
-        <td style="color: ${color}; font-weight: 700;">● #${b.beam_id}</td>
-        <td>${name ? `<strong>${name}</strong>` : '<span class="status-label">Steered</span>'}</td>
-        <td>${targetStr}</td>
-        <td>${azDeg}° / ${altDeg}°</td>
-        <td>(${b.l0 >= 0 ? '+' : ''}${b.l0.toFixed(4)}, ${b.m0 >= 0 ? '+' : ''}${b.m0.toFixed(4)})</td>
-        <td><span class="monospace">${seamRateStr}</span></td>
-        <td><span class="monospace highlight">${peakDb}</span></td>
-        <td><span class="badge badge-xs status-nominal-badge">TRACK</span></td>
-        <td><button class="btn btn-xs btn-outline btn-steer-action" data-beam="${b.beam_id}">Steer</button></td>
-      `;
+      cells.cId.style.color = color;
+      cells.cId.textContent = `● #${b.beam_id}`;
 
-      tr.addEventListener('click', () => selectBeam(b.beam_id));
-      const steerBtn = tr.querySelector('.btn-steer-action');
-      if (steerBtn) {
-        steerBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectBeam(b.beam_id);
-          if (steerDrawer) steerDrawer.classList.remove('hidden');
-        });
+      if (name) {
+        if (cells.cAlias.firstChild !== cells.aliasStrong) {
+          cells.cAlias.replaceChildren(cells.aliasStrong);
+        }
+        cells.aliasStrong.textContent = name;
+      } else if (cells.cAlias.firstChild !== cells.aliasLabel) {
+        cells.cAlias.replaceChildren(cells.aliasLabel);
       }
-      beamTableBody.appendChild(tr);
+
+      cells.cRaDec.textContent = targetStr;
+      cells.cAzEl.textContent = `${azDeg}° / ${altDeg}°`;
+      cells.cLm.textContent = `(${b.l0 >= 0 ? '+' : ''}${b.l0.toFixed(4)}, ${b.m0 >= 0 ? '+' : ''}${b.m0.toFixed(4)})`;
+      cells.seamSpan.textContent = seamRateStr;
+      cells.peakSpan.textContent = peakDb;
+      cells.steerBtn.setAttribute('data-beam', String(b.beam_id));
     });
   }
 
@@ -781,32 +948,83 @@
 
   function renderSpectrometerFooter(beams) {
     if (!specLegend || !specStats) return;
-    specLegend.innerHTML = '';
-    specStats.innerHTML = '';
-
     const beamIds = Object.keys(beams).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
-    const statsTexts = [];
+    const legendSig = beamIds.map(id => `${id}:${beams[id].label || ''}`).join('|');
 
+    if (legendSig !== lastSpecLegendSig) {
+      lastSpecLegendSig = legendSig;
+      const frag = document.createDocumentFragment();
+      beamIds.forEach(id => {
+        const b = beams[id];
+        const color = BEAM_COLORS[parseInt(id, 10) % BEAM_COLORS.length];
+        const pill = document.createElement('div');
+        pill.className = 'spec-pill';
+        const dot = document.createElement('span');
+        dot.className = 'spec-pill-dot';
+        dot.style.backgroundColor = color;
+        const lbl = document.createElement('span');
+        lbl.textContent = b.label || `Beam ${id}`;
+        pill.append(dot, lbl);
+        frag.appendChild(pill);
+      });
+      specLegend.replaceChildren(frag);
+    }
+
+    const statsTexts = [];
     beamIds.forEach(id => {
       const b = beams[id];
-      const color = BEAM_COLORS[parseInt(id, 10) % BEAM_COLORS.length];
-
-      const pill = document.createElement('div');
-      pill.className = 'spec-pill';
-      pill.innerHTML = `
-        <span class="spec-pill-dot" style="background-color: ${color};"></span>
-        <span>${b.label || `Beam ${id}`}</span>
-      `;
-      specLegend.appendChild(pill);
-
       if (b.stats) {
         statsTexts.push(
           `<span>B${id}: Max <strong>${b.stats.max.toFixed(1)} dB</strong> @ <strong>${b.stats.peak_freq_mhz.toFixed(1)} MHz</strong></span>`
         );
       }
     });
+    const html = statsTexts.join(' · ');
+    if (specStats._lastHtml !== html) {
+      specStats._lastHtml = html;
+      specStats.innerHTML = html;
+    }
+  }
 
-    specStats.innerHTML = statsTexts.join(' · ');
+  function computeSpecYBounds(beams, activeIds) {
+    let aliveMin = Infinity;
+    let aliveMax = -Infinity;
+    activeIds.forEach(id => {
+      const b = beams[id];
+      if (!b || !b.power_db) return;
+      for (let i = 0; i < b.power_db.length; i++) {
+        const v = b.power_db[i];
+        if (v !== null && Number.isFinite(v) && v > SPEC_BLANK_THRESH_DB) {
+          if (v < aliveMin) aliveMin = v;
+          if (v > aliveMax) aliveMax = v;
+        }
+      }
+    });
+    const hasAlive = aliveMin < Infinity;
+    if (specYScaleMode === '-10') {
+      return {
+        dbMin: -10.0,
+        dbMax: hasAlive ? Math.max(15.0, Math.ceil(aliveMax + 1.5)) : 15.0
+      };
+    }
+    if (specYScaleMode === '0') {
+      return {
+        dbMin: 0.0,
+        dbMax: hasAlive ? Math.max(15.0, Math.ceil(aliveMax + 1.5)) : 15.0
+      };
+    }
+    if (specYScaleMode === '-45') {
+      return {
+        dbMin: -45.0,
+        dbMax: hasAlive ? Math.max(15.0, Math.ceil(aliveMax + 1.5)) : 15.0
+      };
+    }
+    if (hasAlive) {
+      const dbMin = Math.max(-10.0, Math.floor((aliveMin - 1.5) / 2.0) * 2.0);
+      const dbMax = Math.max(dbMin + 6.0, Math.ceil((aliveMax + 1.5) / 2.0) * 2.0);
+      return { dbMin, dbMax };
+    }
+    return { dbMin: -10.0, dbMax: 15.0 };
   }
 
   function drawSpectrometer() {
@@ -837,7 +1055,25 @@
     const padL = 42, padR = 14, padT = 12, padB = 24;
     const plotW = Math.max(10, width - padL - padR);
     const plotH = Math.max(10, height - padT - padB);
-    const fMin = 300.0, fMax = 501.3, dbMin = -45.0, dbMax = 10.0;
+    const fMin = 300.0, fMax = 501.3;
+    const { dbMin, dbMax } = computeSpecYBounds(beams, activeIds);
+
+    // Subtle background shading for RFI-blanked channel regions
+    const refBeam = beams[activeIds[0]];
+    if (refBeam && refBeam.power_db && refBeam.power_db.length > 0) {
+      const refPwr = refBeam.power_db;
+      const refFreqs = (refBeam.frequencies_mhz && refBeam.frequencies_mhz.length === refPwr.length) ? refBeam.frequencies_mhz : null;
+      const colW = Math.max(1.2, plotW / refPwr.length);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+      for (let ch = 0; ch < refPwr.length; ch++) {
+        const v = refPwr[ch];
+        if (v !== null && Number.isFinite(v) && v <= SPEC_BLANK_THRESH_DB) {
+          const freq = refFreqs ? refFreqs[ch] : (300.0 + (ch < 336 ? ch * 0.3 : 100.8 + (ch - 336) * 0.3));
+          const x = padL + ((freq - fMin) / (fMax - fMin)) * plotW;
+          ctx.fillRect(x - colW * 0.5, padT, colW, plotH);
+        }
+      }
+    }
 
     if (trackerSpecMode === 'small-mult') {
       const nPlots = Math.max(1, activeIds.length);
@@ -849,6 +1085,7 @@
         const color = BEAM_COLORS[parseInt(id, 10) % BEAM_COLORS.length];
         const subTop = padT + plotIdx * subH;
         const numChannels = b.power_db.length;
+        const freqs = (b.frequencies_mhz && b.frequencies_mhz.length === numChannels) ? b.frequencies_mhz : null;
 
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
         ctx.strokeRect(padL, subTop, plotW, subH - 2);
@@ -871,12 +1108,23 @@
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.3;
         ctx.beginPath();
+        let drawing = false;
         for (let ch = 0; ch < numChannels; ch++) {
-          const x = padL + (ch / (numChannels - 1)) * plotW;
-          const db = Math.max(dbMin, Math.min(dbMax, b.power_db[ch]));
+          const val = b.power_db[ch];
+          if (val === null || !Number.isFinite(val) || val <= SPEC_BLANK_THRESH_DB) {
+            drawing = false;
+            continue;
+          }
+          const freq = freqs ? freqs[ch] : (300.0 + (ch < 336 ? ch * 0.3 : 100.8 + (ch - 336) * 0.3));
+          const x = padL + ((freq - fMin) / (fMax - fMin)) * plotW;
+          const db = Math.max(dbMin, Math.min(dbMax, val));
           const y = subTop + (1.0 - (db - dbMin) / (dbMax - dbMin)) * (subH - 4);
-          if (ch === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          if (!drawing) {
+            ctx.moveTo(x, y);
+            drawing = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
         }
         ctx.stroke();
       });
@@ -899,14 +1147,16 @@
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
 
-    [-40, -30, -20, -10, 0, 10].forEach(db => {
-      const y = padT + (1.0 - (db - dbMin) / (dbMax - dbMin)) * plotH;
+    const span = dbMax - dbMin;
+    const yStep = span <= 16 ? 2 : span <= 35 ? 5 : 10;
+    for (let db = Math.ceil(dbMin / yStep) * yStep; db <= dbMax; db += yStep) {
+      const y = padT + (1.0 - (db - dbMin) / span) * plotH;
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(padL + plotW, y);
       ctx.stroke();
       ctx.fillText(`${db}`, padL - 6, y);
-    });
+    }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -932,25 +1182,40 @@
       const b = beams[id];
       if (!b || !b.power_db || b.power_db.length === 0) return;
       const numChannels = b.power_db.length;
+      const freqs = (b.frequencies_mhz && b.frequencies_mhz.length === numChannels) ? b.frequencies_mhz : null;
       const color = BEAM_COLORS[parseInt(id, 10) % BEAM_COLORS.length];
 
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
+      let drawing = false;
       for (let ch = 0; ch < numChannels; ch++) {
-        const x = padL + (ch / (numChannels - 1)) * plotW;
-        const db = Math.max(dbMin, Math.min(dbMax, b.power_db[ch]));
-        const y = padT + (1.0 - (db - dbMin) / (dbMax - dbMin)) * plotH;
-        if (ch === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        const val = b.power_db[ch];
+        if (val === null || !Number.isFinite(val) || val <= SPEC_BLANK_THRESH_DB) {
+          drawing = false;
+          continue;
+        }
+        const freq = freqs ? freqs[ch] : (300.0 + (ch < 336 ? ch * 0.3 : 100.8 + (ch - 336) * 0.3));
+        const x = padL + ((freq - fMin) / (fMax - fMin)) * plotW;
+        const db = Math.max(dbMin, Math.min(dbMax, val));
+        const y = padT + (1.0 - (db - dbMin) / span) * plotH;
+        if (!drawing) {
+          ctx.moveTo(x, y);
+          drawing = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
       }
       ctx.stroke();
     });
 
     if (specHover.active && specHover.cssX >= padL && specHover.cssX <= padL + plotW) {
       const normX = (specHover.cssX - padL) / plotW;
-      const chIdx = Math.min(671, Math.max(0, Math.round(normX * 671)));
-      const freqMhz = 300.0 + chIdx * 0.3;
+      const targetFreq = fMin + normX * (fMax - fMin);
+      const chIdx = targetFreq < 400.65
+        ? Math.min(335, Math.max(0, Math.round((targetFreq - 300.0) / 0.3)))
+        : Math.min(671, Math.max(336, 336 + Math.round((targetFreq - 400.8) / 0.3)));
+      const freqMhz = chIdx < 336 ? (300.0 + chIdx * 0.3) : (400.8 + (chIdx - 336) * 0.3);
 
       ctx.strokeStyle = '#ffffff';
       ctx.setLineDash([2, 2]);
@@ -963,15 +1228,72 @@
       let readout = `Ch ${chIdx} | ${freqMhz.toFixed(2)} MHz`;
       activeIds.forEach(id => {
         const b = beams[id];
-        if (b && b.power_db && b.power_db[chIdx] !== undefined) {
-          readout += ` | B${id}: ${b.power_db[chIdx].toFixed(1)} dB`;
+        if (b && b.power_db && b.power_db[chIdx] !== undefined && b.power_db[chIdx] !== null) {
+          const v = b.power_db[chIdx];
+          readout += v <= SPEC_BLANK_THRESH_DB ? ` | B${id}: BLANKED` : ` | B${id}: ${v.toFixed(1)} dB`;
         }
       });
       if (specCursorReadout) specCursorReadout.textContent = readout;
     }
   }
 
-  function renderWaterfallCanvas(canvas, history) {
+  function getWaterfallOffscreen(beamId, maxTimeCols, numChannels) {
+    let entry = waterfallOffscreenByBeam[beamId];
+    if (!entry || entry.width !== maxTimeCols || entry.height !== numChannels) {
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = maxTimeCols;
+      offCanvas.height = numChannels;
+      const offCtx = offCanvas.getContext('2d');
+      const imgData = offCtx.createImageData(maxTimeCols, numChannels);
+      entry = { offCanvas, offCtx, imgData, width: maxTimeCols, height: numChannels };
+      waterfallOffscreenByBeam[beamId] = entry;
+    }
+    return entry;
+  }
+
+  function computeWaterfallBounds(displayIds, beams) {
+    if (waterfallScaleMode === 'sync') {
+      if (beams && Object.keys(beams).length > 0) {
+        const allSpecIds = Object.keys(beams).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+        const specIds = (specViewMode === 'all')
+          ? allSpecIds
+          : (beams[specViewMode] ? [specViewMode] : allSpecIds);
+        return computeSpecYBounds(beams, specIds);
+      }
+      return { dbMin: -10.0, dbMax: 15.0 };
+    }
+    if (waterfallScaleMode === '-5') return { dbMin: -5.0, dbMax: 10.0 };
+    if (waterfallScaleMode === '-10') return { dbMin: -10.0, dbMax: 15.0 };
+    if (waterfallScaleMode === '0') return { dbMin: 0.0, dbMax: 15.0 };
+    if (waterfallScaleMode === '-45') return { dbMin: -45.0, dbMax: 15.0 };
+
+    // 'auto': scan alive values across displayed waterfall histories
+    let aliveMin = Infinity;
+    let aliveMax = -Infinity;
+    (displayIds || []).forEach(id => {
+      const hist = waterfallHistoriesByBeam[id];
+      if (!hist) return;
+      for (let r = 0; r < hist.length; r++) {
+        const powers = hist[r] && hist[r].power;
+        if (!powers) continue;
+        for (let ch = 0; ch < powers.length; ch++) {
+          const v = powers[ch];
+          if (v !== null && Number.isFinite(v) && v > SPEC_BLANK_THRESH_DB) {
+            if (v < aliveMin) aliveMin = v;
+            if (v > aliveMax) aliveMax = v;
+          }
+        }
+      }
+    });
+    if (aliveMin < Infinity) {
+      const dbMin = Math.max(-10.0, Math.floor((aliveMin - 1.5) / 2.0) * 2.0);
+      const dbMax = Math.max(dbMin + 6.0, Math.ceil((aliveMax + 1.5) / 2.0) * 2.0);
+      return { dbMin, dbMax };
+    }
+    return { dbMin: -10.0, dbMax: 15.0 };
+  }
+
+  function renderWaterfallCanvas(canvas, history, beamId, bounds) {
     const setup = resizeHiDPICanvas(canvas);
     if (!setup) return;
     const { ctx, width, height } = setup;
@@ -988,22 +1310,105 @@
       return;
     }
 
-    const numRows = history.length;
-    const numChannels = 672;
-    const rowH = height / MAX_WATERFALL_ROWS;
-    const colW = width / numChannels;
-    const dbMin = -45.0, dbMax = 15.0;
+    const padL = 48, padR = 10, padT = 8, padB = 20;
+    const plotW = Math.max(20, width - padL - padR);
+    const plotH = Math.max(20, height - padT - padB);
+    const fMin = 300.0, fMax = 501.3;
 
-    for (let r = 0; r < numRows; r++) {
-      const powers = history[r].power;
-      const y = r * rowH;
-      for (let c = 0; c < numChannels; c += 2) {
-        const norm = (powers[c] - dbMin) / (dbMax - dbMin);
-        const rgb = viridisColor(norm);
-        ctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-        ctx.fillRect(c * colW, y, Math.ceil(colW * 2) + 0.5, Math.ceil(rowH) + 0.5);
+    const maxCols = MAX_WATERFALL_ROWS;
+    const numRows = Math.min(history.length, maxCols);
+    const numChannels = (history[0].power && history[0].power.length > 0) ? history[0].power.length : 672;
+    const entry = getWaterfallOffscreen(String(beamId), maxCols, numChannels);
+    const data = entry.imgData.data;
+    const lut = WATERFALL_LUTS[waterfallPalette] || WATERFALL_LUTS.cividis;
+    const dbMin = (bounds && Number.isFinite(bounds.dbMin)) ? bounds.dbMin : -10.0;
+    const dbMax = (bounds && Number.isFinite(bounds.dbMax) && bounds.dbMax > dbMin) ? bounds.dbMax : (dbMin + 25.0);
+    const invSpan = 255.0 / (dbMax - dbMin);
+
+    // Clear empty left time columns (oldest side) to dark background
+    const startCol = maxCols - numRows;
+    for (let y = 0; y < numChannels; y++) {
+      const rowBase = y * maxCols * 4;
+      for (let x = 0; x < startCol; x++) {
+        const pIdx = rowBase + x * 4;
+        data[pIdx] = 4;
+        data[pIdx + 1] = 7;
+        data[pIdx + 2] = 13;
+        data[pIdx + 3] = 255;
       }
     }
+
+    // Populate X = time (right = newest history[0], scrolling left), Y = frequency (bottom = 300 MHz, top = 501.3 MHz)
+    for (let r = 0; r < numRows; r++) {
+      const col = (maxCols - 1) - r;
+      const powers = history[r].power;
+      const plen = powers ? powers.length : 0;
+      for (let ch = 0; ch < numChannels; ch++) {
+        const row = (numChannels - 1) - ch;
+        const pIdx = (row * maxCols + col) * 4;
+        const v = ch < plen ? powers[ch] : null;
+        if (v === null || !Number.isFinite(v) || v <= SPEC_BLANK_THRESH_DB) {
+          data[pIdx] = 7;
+          data[pIdx + 1] = 12;
+          data[pIdx + 2] = 24;
+          data[pIdx + 3] = 255;
+        } else {
+          let lutIdx = Math.round((v - dbMin) * invSpan);
+          if (lutIdx < 0) lutIdx = 0;
+          else if (lutIdx > 255) lutIdx = 255;
+          const li = lutIdx * 4;
+          data[pIdx] = lut[li];
+          data[pIdx + 1] = lut[li + 1];
+          data[pIdx + 2] = lut[li + 2];
+          data[pIdx + 3] = 255;
+        }
+      }
+    }
+
+    entry.offCtx.putImageData(entry.imgData, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(entry.offCanvas, padL, padT, plotW, plotH);
+
+    // Plot border
+    ctx.strokeStyle = '#1e2c48';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padL + 0.5, padT + 0.5, plotW - 1, plotH - 1);
+
+    // Y-axis Frequency ticks + horizontal 400.8 MHz split line
+    ctx.font = '9.5px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    [300, 350, 400.8, 450, 500].forEach(freq => {
+      const y = padT + (1.0 - (freq - fMin) / (fMax - fMin)) * plotH;
+      const isSplit = Math.abs(freq - 400.8) < 0.1;
+      if (isSplit) {
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = isSplit ? '#fbbf24' : '#8fa5c2';
+      ctx.fillText(`${freq}`, padL - 5, y);
+    });
+
+    // X-axis Time ticks (Oldest -> Now)
+    const cadenceS = (latestSpectrometer && latestSpectrometer.cadence_s) ? latestSpectrometer.cadence_s : 1.0;
+    const totalSec = Math.round(maxCols * cadenceS);
+    ctx.fillStyle = '#8fa5c2';
+    ctx.textBaseline = 'top';
+    [
+      { frac: 0.0, text: `-${totalSec}s`, align: 'left' },
+      { frac: 0.333, text: `-${Math.round(totalSec * 2 / 3)}s`, align: 'center' },
+      { frac: 0.667, text: `-${Math.round(totalSec / 3)}s`, align: 'center' },
+      { frac: 1.0, text: 'Now', align: 'right' }
+    ].forEach(tk => {
+      const x = padL + tk.frac * plotW;
+      ctx.textAlign = tk.align;
+      ctx.fillText(tk.text, x, padT + plotH + 5);
+    });
   }
 
   function drawMultiWaterfalls() {
@@ -1020,6 +1425,12 @@
         child.remove();
       }
     });
+
+    const wfBounds = computeWaterfallBounds(displayIds, beams);
+    const minLbl = `${wfBounds.dbMin > 0 ? '+' : ''}${wfBounds.dbMin.toFixed(0)} dB`;
+    const maxLbl = `${wfBounds.dbMax > 0 ? '+' : ''}${wfBounds.dbMax.toFixed(0)} dB`;
+    if (waterfallCbMin && waterfallCbMin.textContent !== minLbl) waterfallCbMin.textContent = minLbl;
+    if (waterfallCbMax && waterfallCbMax.textContent !== maxLbl) waterfallCbMax.textContent = maxLbl;
 
     displayIds.forEach(id => {
       let strip = document.getElementById(`wf-strip-beam-${id}`);
@@ -1047,16 +1458,18 @@
       const pk = strip.querySelector(`#wf-peak-${id}`);
 
       if (lbl) {
+        const nextLabel = `● Tracker #${id}${bName ? ' (' + bName + ')' : ''}`;
+        if (lbl.textContent !== nextLabel) lbl.textContent = nextLabel;
         lbl.style.color = color;
-        lbl.textContent = `● Tracker #${id}${bName ? ' (' + bName + ')' : ''}`;
       }
       if (pk && bObj && bObj.stats && bObj.stats.max !== undefined) {
-        pk.textContent = `Peak: ${bObj.stats.max.toFixed(1)} dB @ ${bObj.stats.peak_freq_mhz.toFixed(1)} MHz`;
+        const nextPk = `Peak: ${bObj.stats.max.toFixed(1)} dB @ ${bObj.stats.peak_freq_mhz.toFixed(1)} MHz`;
+        if (pk.textContent !== nextPk) pk.textContent = nextPk;
       }
 
       const c = strip.querySelector(`#wf-canvas-${id}`);
       if (c) {
-        renderWaterfallCanvas(c, waterfallHistoriesByBeam[id] || []);
+        renderWaterfallCanvas(c, waterfallHistoriesByBeam[id] || [], id, wfBounds);
       }
     });
   }
@@ -1069,7 +1482,7 @@
     const badges = [];
     RFI_FLAG_DEFS.forEach(def => {
       if ((bits & def.bit) !== 0) {
-        badges.push(`<span class="rfi-flag-badge ${def.cls}">${def.label}</span>`);
+        badges.push(`<span class="rfi-flag-badge ${def.cls}" title="${def.desc} — Tune: ${def.param}">${def.label}</span>`);
       }
     });
     return badges.length > 0 ? badges.join('') : `<span class="rfi-flag-badge">0x${bits.toString(16)}</span>`;
@@ -1136,37 +1549,71 @@
     return bands;
   }
 
+  function createRfiTopRow() {
+    const tr = document.createElement('tr');
+    const cFreq = document.createElement('td');
+    const freqStrong = document.createElement('strong');
+    cFreq.appendChild(freqStrong);
+
+    const cPwr = document.createElement('td');
+    const cMeanSk = document.createElement('td');
+    const cMaxSk = document.createElement('td');
+    const cMad = document.createElement('td');
+
+    const cFrac = document.createElement('td');
+    const fracStrong = document.createElement('strong');
+    cFrac.appendChild(fracStrong);
+
+    const cBits = document.createElement('td');
+    const cAct = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-xs btn-outline btn-reset-ch-ema';
+    btn.textContent = 'Reset EMA';
+    cAct.appendChild(btn);
+
+    tr.append(cFreq, cPwr, cMeanSk, cMaxSk, cMad, cFrac, cBits, cAct);
+    tr._cells = { freqStrong, cPwr, cMeanSk, cMaxSk, cMad, fracStrong, cBits, btn };
+    return tr;
+  }
+
   function renderRfiTopTable(topList) {
     if (!rfiTopTbody) return;
     if (rfiTopSummary) {
       rfiTopSummary.textContent = `${topList.length} top flagged channel${topList.length === 1 ? '' : 's'}`;
     }
     if (!topList || topList.length === 0) {
-      rfiTopTbody.innerHTML = '<tr><td colspan="8" class="empty-state">No flagged RFI channels in current frame</td></tr>';
+      if (!rfiTopTbody.querySelector('tr.empty-row')) {
+        rfiTopTbody.innerHTML = '<tr class="empty-row"><td colspan="8" class="empty-state">No flagged RFI channels in current frame</td></tr>';
+      }
       return;
     }
 
-    rfiTopTbody.innerHTML = '';
-    topList.forEach(ch => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><strong>${ch.freq_mhz.toFixed(3)}</strong></td>
-        <td>${ch.mean_power.toFixed(3)}</td>
-        <td>${ch.mean_sk.toFixed(3)}</td>
-        <td>${ch.max_sk.toFixed(3)}</td>
-        <td>${ch.freq_mad_z.toFixed(2)}</td>
-        <td><strong>${(ch.flagged_chunk_fraction * 100).toFixed(1)}%</strong></td>
-        <td>${decodeFlagBitsHtml(ch.flag_bits)}</td>
-        <td><button class="btn btn-xs btn-outline btn-reset-ch-ema" data-freq="${ch.freq_mhz}">Reset EMA</button></td>
-      `;
-      const btn = tr.querySelector('.btn-reset-ch-ema');
-      if (btn) {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          resetRfiEma([ch.freq_mhz]);
-        });
+    const emptyRow = rfiTopTbody.querySelector('tr.empty-row');
+    if (emptyRow) emptyRow.remove();
+    Array.from(rfiTopTbody.children).forEach(r => { if (!r._cells) r.remove(); });
+
+    while (rfiTopTbody.children.length > topList.length) {
+      rfiTopTbody.lastElementChild.remove();
+    }
+    while (rfiTopTbody.children.length < topList.length) {
+      rfiTopTbody.appendChild(createRfiTopRow());
+    }
+
+    topList.forEach((ch, idx) => {
+      const tr = rfiTopTbody.children[idx];
+      const cells = tr._cells;
+      cells.freqStrong.textContent = ch.freq_mhz.toFixed(3);
+      cells.cPwr.textContent = ch.mean_power.toFixed(3);
+      cells.cMeanSk.textContent = ch.mean_sk.toFixed(3);
+      cells.cMaxSk.textContent = ch.max_sk.toFixed(3);
+      cells.cMad.textContent = ch.freq_mad_z.toFixed(2);
+      cells.fracStrong.textContent = `${(ch.flagged_chunk_fraction * 100).toFixed(1)}%`;
+      const bitsHtml = decodeFlagBitsHtml(ch.flag_bits);
+      if (cells.cBits._lastHtml !== bitsHtml) {
+        cells.cBits._lastHtml = bitsHtml;
+        cells.cBits.innerHTML = bitsHtml;
       }
-      rfiTopTbody.appendChild(tr);
+      cells.btn.setAttribute('data-freq', String(ch.freq_mhz));
     });
   }
 
@@ -1403,6 +1850,35 @@
   // ==========================================================================
   // TAB 3: SEFD, Sensitivity & Calibration Renderers
   // ==========================================================================
+  function createSefdBeamRow() {
+    const tr = document.createElement('tr');
+    const cId = document.createElement('td');
+    cId.style.fontWeight = '700';
+    const cName = document.createElement('td');
+    const nameStrong = document.createElement('strong');
+    cName.appendChild(nameStrong);
+    const cLm = document.createElement('td');
+    const cAzEl = document.createElement('td');
+    const cResp = document.createElement('td');
+    const cSefd = document.createElement('td');
+    const sefdStrong = document.createElement('strong');
+    sefdStrong.className = 'highlight';
+    cSefd.appendChild(sefdStrong);
+    const cSig = document.createElement('td');
+    const cFmin = document.createElement('td');
+    const cCal = document.createElement('td');
+    const calBadge = document.createElement('span');
+    cCal.appendChild(calBadge);
+    const cAct = document.createElement('td');
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'btn btn-xs btn-outline btn-toggle-beam-cal';
+    cAct.appendChild(toggleBtn);
+
+    tr.append(cId, cName, cLm, cAzEl, cResp, cSefd, cSig, cFmin, cCal, cAct);
+    tr._cells = { cId, nameStrong, cLm, cAzEl, cResp, sefdStrong, cSig, cFmin, calBadge, toggleBtn };
+    return tr;
+  }
+
   function renderSefdSummary(sefd) {
     if (!sefd) return;
     if (sefdNAlive) sefdNAlive.textContent = `${sefd.n_alive} / 64`;
@@ -1424,39 +1900,46 @@
     if (!sefdBeamTbody) return;
     const beams = sefd.beams || [];
     if (beams.length === 0) {
-      sefdBeamTbody.innerHTML = '<tr><td colspan="10" class="empty-state">No active tracked beams</td></tr>';
+      if (!sefdBeamTbody.querySelector('tr.empty-row')) {
+        sefdBeamTbody.innerHTML = '<tr class="empty-row"><td colspan="10" class="empty-state">No active tracked beams</td></tr>';
+      }
       return;
     }
 
-    sefdBeamTbody.innerHTML = '';
-    beams.forEach(b => {
-      const tr = document.createElement('tr');
+    const emptyRow = sefdBeamTbody.querySelector('tr.empty-row');
+    if (emptyRow) emptyRow.remove();
+    Array.from(sefdBeamTbody.children).forEach(r => { if (!r._cells) r.remove(); });
+
+    while (sefdBeamTbody.children.length > beams.length) {
+      sefdBeamTbody.lastElementChild.remove();
+    }
+    while (sefdBeamTbody.children.length < beams.length) {
+      sefdBeamTbody.appendChild(createSefdBeamRow());
+    }
+
+    beams.forEach((b, idx) => {
+      const tr = sefdBeamTbody.children[idx];
+      const cells = tr._cells;
       const color = BEAM_COLORS[b.beam_id % BEAM_COLORS.length];
       const name = beamName(b.beam_id) || b.label || `Beam ${b.beam_id}`;
       const sefdKjy = b.sefd_beam_jy > 0 ? (b.sefd_beam_jy / 1000.0).toFixed(2) : '--';
       const sigS = b.sigma_s_1s_jy > 0 ? b.sigma_s_1s_jy.toFixed(2) : '--';
       const fMin = b.fluence_min_1ms_jy_ms > 0 ? b.fluence_min_1ms_jy_ms.toFixed(0) : '--';
 
-      tr.innerHTML = `
-        <td style="color: ${color}; font-weight: 700;">● #${b.beam_id}</td>
-        <td><strong>${name}</strong></td>
-        <td>(${b.l0.toFixed(3)}, ${b.m0.toFixed(3)}, ${b.n0.toFixed(3)})</td>
-        <td>${b.az_deg.toFixed(1)}° / ${b.alt_deg.toFixed(1)}°</td>
-        <td>${b.element_response.toFixed(3)}</td>
-        <td><strong class="highlight">${sefdKjy}</strong></td>
-        <td>${sigS}</td>
-        <td>${fMin}</td>
-        <td><span class="badge badge-xs ${b.calibrated ? 'status-nominal-badge' : 'status-clip-badge'}">${b.calibrated ? 'CAL' : 'UNCAL'}</span></td>
-        <td><button class="btn btn-xs btn-outline btn-toggle-beam-cal" data-beam="${b.beam_id}" data-cal="${b.calibrated}">${b.calibrated ? 'Disable' : 'Enable'}</button></td>
-      `;
-      const btn = tr.querySelector('.btn-toggle-beam-cal');
-      if (btn) {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          toggleBeamCalibration(b.beam_id, !b.calibrated);
-        });
-      }
-      sefdBeamTbody.appendChild(tr);
+      cells.cId.style.color = color;
+      cells.cId.textContent = `● #${b.beam_id}`;
+      cells.nameStrong.textContent = name;
+      cells.cLm.textContent = `(${b.l0.toFixed(3)}, ${b.m0.toFixed(3)}, ${b.n0.toFixed(3)})`;
+      cells.cAzEl.textContent = `${b.az_deg.toFixed(1)}° / ${b.alt_deg.toFixed(1)}°`;
+      cells.cResp.textContent = b.element_response.toFixed(3);
+      cells.sefdStrong.textContent = sefdKjy;
+      cells.cSig.textContent = sigS;
+      cells.cFmin.textContent = fMin;
+      cells.calBadge.className = `badge badge-xs ${b.calibrated ? 'status-nominal-badge' : 'status-clip-badge'}`;
+      cells.calBadge.textContent = b.calibrated ? 'CAL' : 'UNCAL';
+      cells.toggleBtn.setAttribute('data-beam', String(b.beam_id));
+      cells.toggleBtn.setAttribute('data-cal', String(!!b.calibrated));
+      cells.toggleBtn.textContent = b.calibrated ? 'Disable' : 'Enable';
     });
   }
 
@@ -1515,15 +1998,83 @@
   // ==========================================================================
   // TAB 4: 8x8 Physical Array Health & HiDPI Masking Matrix
   // ==========================================================================
+  function getAntennaPhysicalId(ant, fallbackIdx) {
+    if (ant && ant.physical_id !== undefined && ant.physical_id !== null) {
+      return ant.physical_id;
+    }
+    if (ant && ant.antenna_id !== undefined && ant.antenna_id !== null) {
+      return ant.antenna_id;
+    }
+    return fallbackIdx;
+  }
+
+  function getSortedPhysicalAntennas() {
+    const rawList = (latestAntennaMask && latestAntennaMask.antennas && latestAntennaMask.antennas.length === 64)
+      ? latestAntennaMask.antennas
+      : null;
+    if (!rawList) return null;
+    const ordered = new Array(64);
+    for (let i = 0; i < rawList.length; i++) {
+      const ant = rawList[i];
+      const pid = getAntennaPhysicalId(ant, i);
+      if (pid < 0 || pid >= 64 || ordered[pid]) return rawList;
+      ordered[pid] = ant;
+    }
+    return ordered;
+  }
+
+  function normalizeAntennaStatus(ant) {
+    const rawStatus = String((ant && ant.status) || 'HEALTHY').toUpperCase();
+    const enabled = ant ? !!ant.enabled : true;
+    const isMasked = !enabled || rawStatus === 'MANUAL_MASK' || rawStatus === 'MANUALLY_MASKED' || rawStatus === 'MASKED' || !!(ant && ant.masked);
+    if (isMasked) {
+      return {
+        rawStatus, isMasked: true, accentColor: '#6366f1', badgeText: 'MASKED',
+        statusClass: 'status-masked', lineColor: '#475569'
+      };
+    }
+    if (rawStatus === 'SATURATED' || rawStatus === 'DC_LOCKED') {
+      return {
+        rawStatus, isMasked: false, accentColor: '#ef4444',
+        badgeText: rawStatus === 'DC_LOCKED' ? 'DC' : 'SAT',
+        statusClass: 'status-saturated', lineColor: '#ef4444'
+      };
+    }
+    if (rawStatus === 'HIGH_CLIP' || rawStatus === 'IQ_IMBALANCE' || rawStatus === 'RFI_KURTOSIS' || rawStatus === 'OUTLIER_POWER') {
+      const tag = rawStatus === 'RFI_KURTOSIS' ? 'RFI' : rawStatus === 'OUTLIER_POWER' ? 'OUT' : rawStatus === 'IQ_IMBALANCE' ? 'IQ' : 'CLIP';
+      return {
+        rawStatus, isMasked: false, accentColor: '#f59e0b', badgeText: tag,
+        statusClass: 'status-high-clip', lineColor: '#f59e0b'
+      };
+    }
+    if (rawStatus === 'DEAD') {
+      return {
+        rawStatus, isMasked: false, accentColor: '#5a7192', badgeText: 'DEAD',
+        statusClass: 'status-dead', lineColor: '#5a7192'
+      };
+    }
+    return {
+      rawStatus, isMasked: false, accentColor: '#10b981', badgeText: 'OK',
+      statusClass: 'status-nominal', lineColor: '#00e5ff'
+    };
+  }
+
   async function refreshSelectedAntennaSpectrum() {
+    const reqAntId = selectedAntennaId;
+    const seq = ++antSpecFetchSeq;
     try {
-      const res = await fetch(`/api/antennas/${selectedAntennaId}/spectrum`);
+      const res = await fetch(`/api/antennas/${reqAntId}/spectrum`);
       if (res.ok) {
         const data = await res.json();
         if (data && data.spectrum_db && data.spectrum_db.length > 0) {
-          cachedAntennaSpectra[selectedAntennaId] = data.spectrum_db;
-          if (activeTab === 'tab-array') {
-            requestAnimationFrame(drawMasterAntennaSpectrometer);
+          cachedAntennaSpectra[reqAntId] = {
+            spectrum_db: data.spectrum_db,
+            frequencies_mhz: data.frequencies_mhz || null,
+            populated_channels: data.populated_channels,
+            raw_id: data.raw_id
+          };
+          if (seq === antSpecFetchSeq && reqAntId === selectedAntennaId && activeTab === 'tab-array') {
+            scheduleRender('ant-master', drawMasterAntennaSpectrometer);
           }
         }
       }
@@ -1532,20 +2083,51 @@
     }
   }
 
-  function getAntennaSpectrum(antId, preferFull = false) {
-    if (preferFull && cachedAntennaSpectra[antId] && cachedAntennaSpectra[antId].length > 0) {
-      return cachedAntennaSpectra[antId];
+  function defaultFreqsForLength(n) {
+    if (n === 672) {
+      const f = new Array(672);
+      for (let i = 0; i < 672; i++) {
+        f[i] = i < 336 ? (300.0 + i * 0.3) : (400.8 + (i - 336) * 0.3);
+      }
+      return f;
     }
-    const antennas = (latestAntennaMask && latestAntennaMask.antennas) ? latestAntennaMask.antennas : null;
+    const f = new Array(n);
+    const step = 201.6 / Math.max(1, n);
+    for (let i = 0; i < n; i++) {
+      f[i] = 300.0 + (i + 0.5) * step;
+    }
+    return f;
+  }
+
+  function getAntennaSpectrumInfo(antId, preferFull = false) {
+    if (preferFull && cachedAntennaSpectra[antId] && cachedAntennaSpectra[antId].spectrum_db && cachedAntennaSpectra[antId].spectrum_db.length > 0) {
+      const cached = cachedAntennaSpectra[antId];
+      return {
+        spectrum: cached.spectrum_db,
+        freqs: (cached.frequencies_mhz && cached.frequencies_mhz.length === cached.spectrum_db.length)
+          ? cached.frequencies_mhz
+          : defaultFreqsForLength(cached.spectrum_db.length),
+        isFull: true
+      };
+    }
+    const antennas = getSortedPhysicalAntennas();
     const item = antennas ? antennas[antId] : null;
     if (item && item.spectrum_db && item.spectrum_db.length > 0) {
-      return item.spectrum_db;
+      return {
+        spectrum: item.spectrum_db,
+        freqs: defaultFreqsForLength(item.spectrum_db.length),
+        isFull: item.spectrum_db.length === 672
+      };
     }
     const syn = [];
     for (let i = 0; i < 84; i++) {
       syn.push(4.8 + 1.5 * Math.sin((i / 84) * 3 * Math.PI) + Math.sin(i * 0.4 + antId) * 0.3);
     }
-    return syn;
+    return {
+      spectrum: syn,
+      freqs: defaultFreqsForLength(84),
+      isFull: false
+    };
   }
 
   function drawMasterAntennaSpectrometer() {
@@ -1556,37 +2138,53 @@
     ctx.fillStyle = '#05080f';
     ctx.fillRect(0, 0, width, height);
 
-    const antennas = (latestAntennaMask && latestAntennaMask.antennas && latestAntennaMask.antennas.length === 64)
-      ? latestAntennaMask.antennas
-      : null;
+    const antennas = getSortedPhysicalAntennas();
     const item = antennas ? antennas[selectedAntennaId] : null;
-    const isEnabled = item ? item.enabled : true;
+    const st = normalizeAntennaStatus(item);
+    const isEnabled = !st.isMasked;
     const row = Math.floor(selectedAntennaId / 8);
     const col = selectedAntennaId % 8;
+    const cachedMeta = cachedAntennaSpectra[selectedAntennaId];
+    const rawId = (item && item.raw_id !== undefined && item.raw_id !== null)
+      ? item.raw_id
+      : (cachedMeta ? cachedMeta.raw_id : null);
 
-    const spectrum = getAntennaSpectrum(selectedAntennaId, true);
+    const { spectrum, freqs } = getAntennaSpectrumInfo(selectedAntennaId, true);
     const nPoints = spectrum.length;
-    let minDb = 100, maxDb = -100, sumDb = 0, peakIdx = 0;
+    let minDb = Infinity, maxDb = -Infinity, sumDb = 0, validCount = 0, peakIdx = 0;
+    let sb1ValidCount = 0;
     for (let i = 0; i < nPoints; i++) {
       const v = spectrum[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
       if (v > maxDb) { maxDb = v; peakIdx = i; }
       if (v < minDb) minDb = v;
       sumDb += v;
+      validCount++;
+      if (freqs[i] >= 400.7) sb1ValidCount++;
     }
-    const peakFreq = 300.0 + (peakIdx / Math.max(1, nPoints - 1)) * 201.3;
-    const meanDb = nPoints > 0 ? (sumDb / nPoints) : 0;
+    if (validCount === 0) {
+      minDb = -30.0;
+      maxDb = 10.0;
+    }
+    const peakFreq = validCount > 0 ? freqs[peakIdx] : 300.0;
+    const meanDb = validCount > 0 ? (sumDb / validCount) : 0.0;
 
-    if (antMasterTitle) antMasterTitle.textContent = `Antenna #${String(selectedAntennaId).padStart(2, '0')} Live Line Spectrometer (${nPoints}-Ch)`;
-    if (antMasterTile) antMasterTile.textContent = `Physical Tile: Row ${row}, Col ${col}`;
-    if (antMasterBadge) {
-      antMasterBadge.textContent = isEnabled ? 'NOMINAL (ACTIVE)' : 'MASKED (BLANKED)';
-      antMasterBadge.className = `badge ${isEnabled ? 'status-nominal-badge' : 'status-masked-badge'}`;
+    if (antMasterTitle) {
+      const chLabel = (validCount > 0 && validCount < nPoints) ? `${validCount}/${nPoints}-Ch` : `${nPoints}-Ch`;
+      antMasterTitle.textContent = `Physical Antenna #${String(selectedAntennaId).padStart(2, '0')} Live Line Spectrometer (${chLabel})`;
     }
-    if (antMasterPeak) antMasterPeak.textContent = `${maxDb.toFixed(1)} dB @ ${peakFreq.toFixed(1)} MHz`;
-    if (antMasterMean) antMasterMean.textContent = `${meanDb.toFixed(1)} dB`;
-    if (antMasterRms) antMasterRms.textContent = `${item ? item.power_rms.toFixed(2) : '--'} LSB²`;
-    if (antMasterClip) antMasterClip.textContent = `${item ? (item.clip_fraction * 100).toFixed(2) : '--'}%`;
-    if (antMasterKurt) antMasterKurt.textContent = `${item ? item.kurtosis.toFixed(2) : '--'}`;
+    if (antMasterTile) {
+      antMasterTile.textContent = `Physical Tile: Row ${row}, Col ${col}${rawId !== null && rawId !== undefined ? ` · Raw #${rawId}` : ''}`;
+    }
+    if (antMasterBadge) {
+      antMasterBadge.textContent = isEnabled ? `${st.rawStatus} (ACTIVE)` : 'MASKED (BLANKED)';
+      antMasterBadge.className = `badge ${st.isMasked ? 'status-masked-badge' : st.statusClass === 'status-saturated' ? 'status-sat-badge' : st.statusClass === 'status-high-clip' ? 'status-clip-badge' : 'status-nominal-badge'}`;
+    }
+    if (antMasterPeak) antMasterPeak.textContent = validCount > 0 ? `${maxDb.toFixed(1)} dB @ ${peakFreq.toFixed(1)} MHz` : '-- dB';
+    if (antMasterMean) antMasterMean.textContent = validCount > 0 ? `${meanDb.toFixed(1)} dB` : '-- dB';
+    if (antMasterRms) antMasterRms.textContent = `${item && item.power_rms !== undefined ? item.power_rms.toFixed(2) : '--'} LSB²`;
+    if (antMasterClip) antMasterClip.textContent = `${item && item.clip_fraction !== undefined ? (item.clip_fraction * 100).toFixed(2) : '--'}%`;
+    if (antMasterKurt) antMasterKurt.textContent = `${item && item.kurtosis !== undefined ? item.kurtosis.toFixed(2) : '--'}`;
     if (btnToggleSelectedMask) {
       btnToggleSelectedMask.textContent = isEnabled
         ? `Mask Antenna #${String(selectedAntennaId).padStart(2, '0')}`
@@ -1596,10 +2194,23 @@
     const padL = 44, padR = 18, padT = 14, padB = 22;
     const plotW = Math.max(10, width - padL - padR);
     const plotH = Math.max(10, height - padT - padB);
+    const fMin = 300.0, fMax = 501.3;
+    const xForFreq = (f) => padL + ((f - fMin) / (fMax - fMin)) * plotW;
 
-    const yMin = Math.min(0, Math.floor(minDb / 5) * 5);
+    const yMin = Math.min(-10, Math.floor(minDb / 5) * 5);
     const yMax = Math.max(15, Math.ceil(maxDb / 5) * 5 + 5);
     const yRange = Math.max(10, yMax - yMin);
+
+    if (sb1ValidCount === 0) {
+      const sbSplitX = xForFreq(400.8);
+      ctx.fillStyle = 'rgba(90, 113, 146, 0.08)';
+      ctx.fillRect(sbSplitX, padT, padL + plotW - sbSplitX, plotH);
+      ctx.fillStyle = '#5a7192';
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Subband 1 (400.8–501.3 MHz): N/A in channel_power', sbSplitX + (padL + plotW - sbSplitX) * 0.5, padT + plotH * 0.5);
+    }
 
     ctx.strokeStyle = '#141d2e';
     ctx.lineWidth = 1;
@@ -1621,7 +2232,7 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     [300, 350, 400.8, 450, 501.3].forEach(f => {
-      const x = padL + ((f - 300.0) / 201.3) * plotW;
+      const x = xForFreq(f);
       const isSplit = Math.abs(f - 400.8) < 0.1;
       ctx.strokeStyle = isSplit ? 'rgba(245, 158, 11, 0.45)' : '#141d2e';
       if (isSplit) ctx.setLineDash([4, 4]);
@@ -1649,35 +2260,65 @@
     fillGrad.addColorStop(0, 'rgba(0, 229, 255, 0.26)');
     fillGrad.addColorStop(1, 'rgba(0, 229, 255, 0.01)');
 
-    ctx.beginPath();
-    ctx.moveTo(padL, padT + plotH);
-    for (let i = 0; i < nPoints; i++) {
-      const x = padL + (i / Math.max(1, nPoints - 1)) * plotW;
-      const y = padT + (1.0 - (spectrum[i] - yMin) / yRange) * plotH;
-      ctx.lineTo(x, y);
+    // Draw contiguous valid segments (break cleanly across unpopulated null gaps)
+    let segStartX = null;
+    let segLastX = null;
+    for (let i = 0; i <= nPoints; i++) {
+      const v = i < nPoints ? spectrum[i] : null;
+      const valid = v !== null && v !== undefined && Number.isFinite(v);
+      if (valid) {
+        const x = xForFreq(freqs[i]);
+        const clamped = Math.max(yMin, Math.min(yMax, v));
+        const y = padT + (1.0 - (clamped - yMin) / yRange) * plotH;
+        if (segStartX === null) {
+          ctx.beginPath();
+          ctx.moveTo(x, padT + plotH);
+          ctx.lineTo(x, y);
+          segStartX = x;
+        } else {
+          ctx.lineTo(x, y);
+        }
+        segLastX = x;
+      } else if (segStartX !== null) {
+        ctx.lineTo(segLastX, padT + plotH);
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+        segStartX = null;
+        segLastX = null;
+      }
     }
-    ctx.lineTo(padL + plotW, padT + plotH);
-    ctx.closePath();
-    ctx.fillStyle = fillGrad;
-    ctx.fill();
 
     ctx.strokeStyle = '#00e5ff';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
+    let drawing = false;
     for (let i = 0; i < nPoints; i++) {
-      const x = padL + (i / Math.max(1, nPoints - 1)) * plotW;
-      const y = padT + (1.0 - (spectrum[i] - yMin) / yRange) * plotH;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const v = spectrum[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) {
+        drawing = false;
+        continue;
+      }
+      const x = xForFreq(freqs[i]);
+      const clamped = Math.max(yMin, Math.min(yMax, v));
+      const y = padT + (1.0 - (clamped - yMin) / yRange) * plotH;
+      if (!drawing) {
+        ctx.moveTo(x, y);
+        drawing = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
     }
     ctx.stroke();
 
-    const peakX = padL + (peakIdx / Math.max(1, nPoints - 1)) * plotW;
-    const peakY = padT + (1.0 - (maxDb - yMin) / yRange) * plotH;
-    ctx.fillStyle = '#ef4444';
-    ctx.beginPath();
-    ctx.arc(peakX, peakY, 3.5, 0, 2 * Math.PI);
-    ctx.fill();
+    if (validCount > 0) {
+      const peakX = xForFreq(peakFreq);
+      const peakY = padT + (1.0 - (maxDb - yMin) / yRange) * plotH;
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(peakX, peakY, 3.5, 0, 2 * Math.PI);
+      ctx.fill();
+    }
 
     if (masterAntennaHoverInfo) {
       ctx.strokeStyle = '#ffffff';
@@ -1703,36 +2344,25 @@
     const cellH = (height - gap * (rows + 1)) / rows;
 
     antennas.forEach((ant, idx) => {
-      const r = Math.floor(idx / cols);
-      const c = idx % cols;
+      const physId = getAntennaPhysicalId(ant, idx);
+      const r = Math.floor(physId / cols);
+      const c = physId % cols;
       const x = Math.round(gap + c * (cellW + gap));
       const y = Math.round(gap + r * (cellH + gap));
       const w = Math.round(cellW);
       const h = Math.round(cellH);
 
-      const isSelected = idx === selectedAntennaId;
-      const isHovered = idx === hoveredAntennaTile;
-      const isMasked = !ant.enabled || ant.status === 'manually_masked' || ant.masked;
-      const statusRaw = ant.status || 'nominal';
-      const powerRms = ant.power_rms !== undefined ? ant.power_rms : 3.1;
+      const st = normalizeAntennaStatus(ant);
+      const isSelected = physId === selectedAntennaId;
+      const isHovered = physId === hoveredAntennaTile;
+      const isMasked = st.isMasked;
+      const powerRms = ant.power_rms !== undefined ? ant.power_rms : 0.0;
       const clipPct = ((ant.clip_fraction || 0) * 100).toFixed(2);
 
       ctx.fillStyle = isMasked ? '#110d1b' : '#0e1628';
       ctx.fillRect(x, y, w, h);
 
-      let accentColor = '#10b981';
-      let badgeText = 'OK';
-      if (isMasked) {
-        accentColor = '#6366f1';
-        badgeText = 'MASKED';
-      } else if (statusRaw === 'saturated') {
-        accentColor = '#ef4444';
-        badgeText = 'SAT';
-      } else if (statusRaw === 'high_clip') {
-        accentColor = '#f59e0b';
-        badgeText = 'CLIP';
-      }
-      ctx.fillStyle = accentColor;
+      ctx.fillStyle = st.accentColor;
       ctx.fillRect(x, y, 3, h);
 
       ctx.strokeStyle = isSelected
@@ -1749,12 +2379,12 @@
       ctx.font = '700 11px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(`#${String(idx).padStart(2, '0')}`, x + 7, y + 5);
+      ctx.fillText(`#${String(physId).padStart(2, '0')}`, x + 7, y + 5);
 
-      ctx.fillStyle = accentColor;
+      ctx.fillStyle = st.accentColor;
       ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(badgeText, x + w - 5, y + 6);
+      ctx.fillText(st.badgeText, x + w - 5, y + 6);
 
       const specTop = y + 20;
       const specH = Math.max(14, h - 38);
@@ -1764,26 +2394,49 @@
       ctx.fillStyle = '#060913';
       ctx.fillRect(specLeft, specTop, specW, specH);
 
+      // Subtle 400.8 MHz subband midpoint divider
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(specLeft + specW * 0.5, specTop);
+      ctx.lineTo(specLeft + specW * 0.5, specTop + specH);
+      ctx.stroke();
+
       if (!isMasked) {
         const spec = (ant.spectrum_db && ant.spectrum_db.length > 0) ? ant.spectrum_db : null;
         if (spec && spec.length > 1) {
-          let sMin = 0, sMax = 12;
+          let sMin = Infinity, sMax = -Infinity;
           for (let k = 0; k < spec.length; k++) {
-            if (spec[k] < sMin) sMin = spec[k];
-            if (spec[k] > sMax) sMax = spec[k];
+            const v = spec[k];
+            if (v === null || v === undefined || !Number.isFinite(v)) continue;
+            if (v < sMin) sMin = v;
+            if (v > sMax) sMax = v;
           }
-          const sSpan = Math.max(6, sMax - sMin);
-
-          ctx.strokeStyle = statusRaw === 'saturated' ? '#ef4444' : '#00e5ff';
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          for (let k = 0; k < spec.length; k++) {
-            const sx = specLeft + (k / (spec.length - 1)) * specW;
-            const sy = specTop + specH - 2 - ((spec[k] - sMin) / sSpan) * (specH - 4);
-            if (k === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
+          if (sMin !== Infinity) {
+            sMin = Math.min(sMin, 0);
+            sMax = Math.max(sMax, 12);
+            const sSpan = Math.max(6, sMax - sMin);
+            ctx.strokeStyle = st.lineColor;
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            let drawing = false;
+            for (let k = 0; k < spec.length; k++) {
+              const v = spec[k];
+              if (v === null || v === undefined || !Number.isFinite(v)) {
+                drawing = false;
+                continue;
+              }
+              const sx = specLeft + (k / (spec.length - 1)) * specW;
+              const sy = specTop + specH - 2 - ((v - sMin) / sSpan) * (specH - 4);
+              if (!drawing) {
+                ctx.moveTo(sx, sy);
+                drawing = true;
+              } else {
+                ctx.lineTo(sx, sy);
+              }
+            }
+            ctx.stroke();
           }
-          ctx.stroke();
         }
       } else {
         ctx.strokeStyle = '#475569';
@@ -1805,7 +2458,7 @@
     });
   }
 
-  function drawMiniSpectrometer(canvas, spec, isEnabled, statusRaw) {
+  function drawMiniSpectrometer(canvas, spec, st) {
     const setup = resizeHiDPICanvas(canvas);
     if (!setup) return;
     const { ctx, width, height } = setup;
@@ -1813,7 +2466,7 @@
     ctx.fillStyle = '#060913';
     ctx.fillRect(0, 0, width, height);
 
-    if (!isEnabled) {
+    if (st.isMasked) {
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -1825,21 +2478,36 @@
 
     if (!spec || spec.length === 0) return;
     const n = spec.length;
-    let minV = 0, maxV = 12;
-    for (const v of spec) {
+    let minV = Infinity, maxV = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const v = spec[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
       if (v < minV) minV = v;
       if (v > maxV) maxV = v;
     }
+    if (minV === Infinity) return;
+    minV = Math.min(minV, 0);
+    maxV = Math.max(maxV, 12);
     const range = Math.max(6, maxV - minV);
 
-    ctx.strokeStyle = statusRaw === 'saturated' ? '#ef4444' : statusRaw === 'high_clip' ? '#f59e0b' : '#00e5ff';
+    ctx.strokeStyle = st.lineColor;
     ctx.lineWidth = 1.35;
     ctx.beginPath();
+    let drawing = false;
     for (let i = 0; i < n; i++) {
-      const x = (i / (n - 1)) * width;
-      const y = height - ((spec[i] - minV) / range) * (height - 6) - 3;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const v = spec[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) {
+        drawing = false;
+        continue;
+      }
+      const x = (i / Math.max(1, n - 1)) * width;
+      const y = height - ((v - minV) / range) * (height - 6) - 3;
+      if (!drawing) {
+        ctx.moveTo(x, y);
+        drawing = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
     }
     ctx.stroke();
   }
@@ -1854,8 +2522,10 @@
       const reply = await res.json();
       if (res.ok) {
         showToast(`Antenna #${id} ${nextState ? 'unmasked (enabled)' : 'masked (blanked)'}`);
-        if (latestAntennaMask && latestAntennaMask.antennas && latestAntennaMask.antennas[id]) {
-          latestAntennaMask.antennas[id].enabled = nextState;
+        const antennas = getSortedPhysicalAntennas();
+        if (antennas && antennas[id]) {
+          antennas[id].enabled = nextState;
+          antennas[id].status = nextState ? 'HEALTHY' : 'MANUAL_MASK';
         }
         renderArrayGrid();
         drawMasterAntennaSpectrometer();
@@ -1867,20 +2537,56 @@
     }
   }
 
+  function ensureArrayCardPool() {
+    if (!arrayGrid8x8 || antennaCardPool.length === 64) return;
+    const frag = document.createDocumentFragment();
+    for (let id = 0; id < 64; id++) {
+      const card = document.createElement('div');
+      card.className = 'antenna-card status-nominal';
+      card.dataset.antennaId = String(id);
+      card.innerHTML = `
+        <div class="antenna-card-header">
+          <span class="ant-id">#${String(id).padStart(2, '0')}</span>
+          <span class="ant-power-peak">--</span>
+          <span class="ant-status-tag" title="Click to toggle mask">OK</span>
+        </div>
+        <div class="ant-mini-spec-wrap">
+          <canvas class="ant-mini-canvas" id="ant-mini-canvas-${id}"></canvas>
+          <div class="ant-mini-watermark hidden">MASKED</div>
+        </div>
+        <div class="ant-metrics">
+          <div class="ant-metric-row"><span>Pwr:</span><span class="ant-metric-val ant-val-pwr">0.00</span></div>
+          <div class="ant-metric-row"><span>Clip:</span><span class="ant-metric-val ant-val-clip">0.00%</span></div>
+        </div>
+      `;
+      antennaCardPool.push({
+        card,
+        peakEl: card.querySelector('.ant-power-peak'),
+        statusEl: card.querySelector('.ant-status-tag'),
+        miniCanvas: card.querySelector(`#ant-mini-canvas-${id}`),
+        watermarkEl: card.querySelector('.ant-mini-watermark'),
+        pwrEl: card.querySelector('.ant-val-pwr'),
+        clipEl: card.querySelector('.ant-val-clip')
+      });
+      frag.appendChild(card);
+    }
+    arrayGrid8x8.replaceChildren(frag);
+  }
+
   function renderArrayGrid() {
-    let antennas = (latestAntennaMask && latestAntennaMask.antennas && latestAntennaMask.antennas.length === 64)
-      ? latestAntennaMask.antennas
-      : null;
+    let antennas = getSortedPhysicalAntennas();
 
     if (!antennas) {
       antennas = Array.from({ length: 64 }, (_, i) => ({
         antenna_id: i,
+        physical_id: i,
+        raw_id: 63 - i,
         enabled: true,
         power_rms: 3.1,
         clip_fraction: 0.001,
         kurtosis: 3.0,
-        status: 'nominal',
-        spectrum_db: getAntennaSpectrum(i)
+        status: 'HEALTHY',
+        spectrum_db: getAntennaSpectrumInfo(i).spectrum
       }));
     }
 
@@ -1892,66 +2598,36 @@
     }
 
     if (!arrayGrid8x8) return;
-    arrayGrid8x8.innerHTML = '';
+    ensureArrayCardPool();
 
     for (let id = 0; id < 64; id++) {
       const item = antennas[id];
-      const isEnabled = item ? item.enabled : true;
-      const statusRaw = item ? item.status : 'nominal';
-      const powerRms = item ? item.power_rms.toFixed(2) : '3.10';
-      const clipPct = item ? (item.clip_fraction * 100).toFixed(2) : '0.01';
+      const st = normalizeAntennaStatus(item);
+      const isEnabled = !st.isMasked;
+      const powerRms = item && item.power_rms !== undefined ? item.power_rms.toFixed(2) : '0.00';
+      const clipPct = item && item.clip_fraction !== undefined ? (item.clip_fraction * 100).toFixed(2) : '0.00';
 
-      let statusClass = 'status-nominal';
-      let tagLabel = 'OK';
-      if (!isEnabled || statusRaw === 'manually_masked') {
-        statusClass = 'status-masked';
-        tagLabel = 'MASKED';
-      } else if (statusRaw === 'saturated') {
-        statusClass = 'status-saturated';
-        tagLabel = 'SAT';
-      } else if (statusRaw === 'high_clip') {
-        statusClass = 'status-high-clip';
-        tagLabel = 'CLIP';
-      }
-
-      const spec = getAntennaSpectrum(id);
-      const peakDb = (spec && spec.length > 0 && isEnabled) ? `${Math.max(...spec).toFixed(1)} dB` : '--';
-
-      const card = document.createElement('div');
-      card.className = `antenna-card ${statusClass} ${id === selectedAntennaId ? 'selected' : ''}`;
-      card.innerHTML = `
-        <div class="antenna-card-header">
-          <span class="ant-id">#${String(id).padStart(2, '0')}</span>
-          <span class="ant-power-peak">${peakDb}</span>
-          <span class="ant-status-tag" title="Click to toggle mask">${tagLabel}</span>
-        </div>
-        <div class="ant-mini-spec-wrap">
-          <canvas class="ant-mini-canvas" id="ant-mini-canvas-${id}"></canvas>
-          ${!isEnabled ? '<div class="ant-mini-watermark">MASKED</div>' : ''}
-        </div>
-        <div class="ant-metrics">
-          <div class="ant-metric-row"><span>Pwr:</span><span class="ant-metric-val">${powerRms}</span></div>
-          <div class="ant-metric-row"><span>Clip:</span><span class="ant-metric-val">${clipPct}%</span></div>
-        </div>
-      `;
-
-      card.addEventListener('click', (e) => {
-        if (e.target && e.target.classList.contains('ant-status-tag')) {
-          e.stopPropagation();
-          toggleAntennaMask(id, !isEnabled);
-          return;
+      const { spectrum } = getAntennaSpectrumInfo(id);
+      let maxVal = -Infinity;
+      if (isEnabled && spectrum) {
+        for (let k = 0; k < spectrum.length; k++) {
+          const v = spectrum[k];
+          if (v !== null && v !== undefined && Number.isFinite(v) && v > maxVal) maxVal = v;
         }
-        selectedAntennaId = id;
-        document.querySelectorAll('.antenna-card').forEach(c => c.classList.remove('selected'));
-        card.classList.add('selected');
-        refreshSelectedAntennaSpectrum();
-        drawMasterAntennaSpectrometer();
-      });
+      }
+      const peakDb = (isEnabled && maxVal > -Infinity) ? `${maxVal.toFixed(1)} dB` : '--';
 
-      arrayGrid8x8.appendChild(card);
-      const miniCanvas = card.querySelector(`#ant-mini-canvas-${id}`);
-      if (miniCanvas) {
-        drawMiniSpectrometer(miniCanvas, spec, isEnabled, statusRaw);
+      const refs = antennaCardPool[id];
+      if (!refs) continue;
+      refs.card.className = `antenna-card ${st.statusClass}${id === selectedAntennaId ? ' selected' : ''}`;
+      refs.card.dataset.enabled = isEnabled ? '1' : '0';
+      refs.peakEl.textContent = peakDb;
+      refs.statusEl.textContent = st.badgeText;
+      refs.watermarkEl.classList.toggle('hidden', isEnabled);
+      refs.pwrEl.textContent = powerRms;
+      refs.clipEl.textContent = `${clipPct}%`;
+      if (refs.miniCanvas) {
+        drawMiniSpectrometer(refs.miniCanvas, spectrum, st);
       }
     }
   }
@@ -1962,6 +2638,71 @@
   function initControls() {
     initTabRouter();
     startUtcClock();
+
+    // Delegated click handlers for reused table rows and array cards
+    if (beamTableBody) {
+      beamTableBody.addEventListener('click', (e) => {
+        const steerBtn = e.target.closest('.btn-steer-action');
+        if (steerBtn) {
+          e.stopPropagation();
+          const bId = parseInt(steerBtn.getAttribute('data-beam'), 10);
+          if (!isNaN(bId)) {
+            selectBeam(bId);
+            if (steerDrawer) steerDrawer.classList.remove('hidden');
+          }
+          return;
+        }
+        const tr = e.target.closest('tr[data-beam-id]');
+        if (tr) {
+          const bId = parseInt(tr.dataset.beamId, 10);
+          if (!isNaN(bId)) selectBeam(bId);
+        }
+      });
+    }
+
+    if (rfiTopTbody) {
+      rfiTopTbody.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-reset-ch-ema');
+        if (btn) {
+          e.stopPropagation();
+          const freq = parseFloat(btn.getAttribute('data-freq'));
+          if (!isNaN(freq)) resetRfiEma([freq]);
+        }
+      });
+    }
+
+    if (sefdBeamTbody) {
+      sefdBeamTbody.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-toggle-beam-cal');
+        if (btn) {
+          e.stopPropagation();
+          const bId = parseInt(btn.getAttribute('data-beam'), 10);
+          const isCal = btn.getAttribute('data-cal') === 'true';
+          if (!isNaN(bId)) toggleBeamCalibration(bId, !isCal);
+        }
+      });
+    }
+
+    if (arrayGrid8x8) {
+      arrayGrid8x8.addEventListener('click', (e) => {
+        const card = e.target.closest('.antenna-card[data-antenna-id]');
+        if (!card) return;
+        const id = parseInt(card.dataset.antennaId, 10);
+        if (isNaN(id)) return;
+        if (e.target.closest('.ant-status-tag')) {
+          e.stopPropagation();
+          const curEnabled = card.dataset.enabled === '1';
+          toggleAntennaMask(id, !curEnabled);
+          return;
+        }
+        selectedAntennaId = id;
+        antennaCardPool.forEach((refs, idx) => {
+          refs.card.classList.toggle('selected', idx === selectedAntennaId);
+        });
+        refreshSelectedAntennaSpectrum();
+        scheduleRender('ant-master', drawMasterAntennaSpectrometer);
+      });
+    }
 
     if (tabBtnLm && tabBtnCelestial) {
       tabBtnLm.addEventListener('click', () => {
@@ -2073,14 +2814,26 @@
       specViewSelect.addEventListener('change', () => {
         specViewMode = specViewSelect.value;
         requestAnimationFrame(drawSpectrometer);
+        if (waterfallScaleMode === 'sync') scheduleRender('waterfall', drawMultiWaterfalls);
+      });
+    }
+
+    if (specYScaleSelect) {
+      specYScaleSelect.addEventListener('change', () => {
+        specYScaleMode = specYScaleSelect.value || 'auto';
+        scheduleRender('tracker-spec-hover', drawSpectrometer);
+        if (waterfallScaleMode === 'sync') scheduleRender('waterfall', drawMultiWaterfalls);
       });
     }
 
     if (specResetZoomBtn) {
       specResetZoomBtn.addEventListener('click', () => {
         specViewMode = 'all';
+        specYScaleMode = 'auto';
         if (specViewSelect) specViewSelect.value = 'all';
+        if (specYScaleSelect) specYScaleSelect.value = 'auto';
         requestAnimationFrame(drawSpectrometer);
+        if (waterfallScaleMode === 'sync') scheduleRender('waterfall', drawMultiWaterfalls);
       });
     }
 
@@ -2090,14 +2843,42 @@
         specHover.active = true;
         specHover.cssX = e.clientX - rect.left;
         specHover.cssY = e.clientY - rect.top;
-        requestAnimationFrame(drawSpectrometer);
+        scheduleRender('tracker-spec-hover', drawSpectrometer);
       });
       specCanvas.addEventListener('mouseleave', () => {
         specHover.active = false;
         if (specCursorReadout) {
           specCursorReadout.textContent = 'Hover cursor on spectrum to inspect frequency & beam power (dB)';
         }
-        requestAnimationFrame(drawSpectrometer);
+        scheduleRender('tracker-spec-hover', drawSpectrometer);
+      });
+    }
+
+    if (waterfallPaletteSelect) {
+      waterfallPaletteSelect.addEventListener('change', () => {
+        waterfallPalette = waterfallPaletteSelect.value || 'cividis';
+        if (waterfallColorbar) {
+          waterfallColorbar.className = `colorbar-gradient ${waterfallPalette}-bar`;
+        }
+        scheduleRender('waterfall', drawMultiWaterfalls);
+      });
+    }
+
+    if (waterfallScaleSelect) {
+      waterfallScaleSelect.addEventListener('change', () => {
+        waterfallScaleMode = waterfallScaleSelect.value || 'sync';
+        scheduleRender('waterfall', drawMultiWaterfalls);
+      });
+    }
+
+    if (waterfallSizeSelect) {
+      waterfallSizeSelect.addEventListener('change', () => {
+        const px = parseInt(waterfallSizeSelect.value, 10) || 210;
+        waterfallStripHeight = px;
+        if (multiWaterfallStack) {
+          multiWaterfallStack.style.setProperty('--wf-strip-height', `${px}px`);
+        }
+        scheduleRender('waterfall', drawMultiWaterfalls);
       });
     }
 
@@ -2114,6 +2895,29 @@
         requestAnimationFrame(drawMultiWaterfalls);
       });
     }
+
+    document.querySelectorAll('.btn-expand-panel').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.getAttribute('data-expand-target');
+        const targetEl = targetId ? document.getElementById(targetId) : null;
+        if (!targetEl) return;
+        const wasExpanded = targetEl.classList.contains('panel-expanded');
+        collapseAllPanels();
+        if (!wasExpanded) {
+          targetEl.classList.add('panel-expanded');
+          btn.classList.add('active');
+          btn.textContent = '✕ Collapse';
+        }
+        scheduleRender('resize-expand', renderActiveTabCanvases);
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.querySelector('.panel-expanded')) {
+        collapseAllPanels();
+        scheduleRender('resize-expand', renderActiveTabCanvases);
+      }
+    });
 
     if (skyCanvas) {
       skyCanvas.addEventListener('mousemove', (e) => {
@@ -2168,14 +2972,14 @@
         const rect = rfiSpectrumCanvas.getBoundingClientRect();
         rfiHover.active = true;
         rfiHover.cssX = e.clientX - rect.left;
-        requestAnimationFrame(drawRfiSpectrum);
+        scheduleRender('rfi-spec', drawRfiSpectrum);
       });
       rfiSpectrumCanvas.addEventListener('mouseleave', () => {
         rfiHover.active = false;
         if (rfiHoverReadout) {
           rfiHoverReadout.textContent = 'Hover spectrum to inspect channel power, SK, MAD z-score & flag bits';
         }
-        requestAnimationFrame(drawRfiSpectrum);
+        scheduleRender('rfi-spec', drawRfiSpectrum);
       });
     }
 
@@ -2294,15 +3098,16 @@
 
     if (btnMaskAll) {
       btnMaskAll.addEventListener('click', async () => {
-        if (!latestAntennaMask || !latestAntennaMask.antennas) return;
-        await Promise.all(latestAntennaMask.antennas.map(a =>
+        const antennas = getSortedPhysicalAntennas();
+        if (!antennas) return;
+        await Promise.all(antennas.map((a, idx) =>
           fetch('/api/antennas/mask', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ antenna_id: a.antenna_id, enabled: false })
+            body: JSON.stringify({ antenna_id: getAntennaPhysicalId(a, idx), enabled: false })
           })
         ));
-        latestAntennaMask.antennas.forEach(a => { a.enabled = false; });
+        antennas.forEach(a => { a.enabled = false; a.status = 'MANUAL_MASK'; });
         renderArrayGrid();
         drawMasterAntennaSpectrometer();
         showToast('All 64 antennas masked');
@@ -2311,15 +3116,19 @@
 
     if (btnInvertMask) {
       btnInvertMask.addEventListener('click', async () => {
-        if (!latestAntennaMask || !latestAntennaMask.antennas) return;
-        await Promise.all(latestAntennaMask.antennas.map(a =>
+        const antennas = getSortedPhysicalAntennas();
+        if (!antennas) return;
+        await Promise.all(antennas.map((a, idx) =>
           fetch('/api/antennas/mask', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ antenna_id: a.antenna_id, enabled: !a.enabled })
+            body: JSON.stringify({ antenna_id: getAntennaPhysicalId(a, idx), enabled: !a.enabled })
           })
         ));
-        latestAntennaMask.antennas.forEach(a => { a.enabled = !a.enabled; });
+        antennas.forEach(a => {
+          a.enabled = !a.enabled;
+          a.status = a.enabled ? 'HEALTHY' : 'MANUAL_MASK';
+        });
         renderArrayGrid();
         drawMasterAntennaSpectrometer();
         showToast('Antenna mask inverted');
@@ -2328,7 +3137,8 @@
 
     if (btnToggleSelectedMask) {
       btnToggleSelectedMask.addEventListener('click', () => {
-        const item = (latestAntennaMask && latestAntennaMask.antennas) ? latestAntennaMask.antennas[selectedAntennaId] : null;
+        const antennas = getSortedPhysicalAntennas();
+        const item = antennas ? antennas[selectedAntennaId] : null;
         toggleAntennaMask(selectedAntennaId, !(item ? item.enabled : true));
       });
     }
@@ -2342,22 +3152,31 @@
         const normX = (cssX - padL) / plotW;
         if (normX >= 0 && normX <= 1) {
           const fMhz = 300.0 + normX * 201.3;
-          const spec = getAntennaSpectrum(selectedAntennaId, true);
-          const idx = Math.min(spec.length - 1, Math.max(0, Math.round(normX * (spec.length - 1))));
+          const { spectrum: spec, freqs } = getAntennaSpectrumInfo(selectedAntennaId, true);
+          let bestIdx = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < freqs.length; i++) {
+            const d = Math.abs(freqs[i] - fMhz);
+            if (d < bestDist) { bestDist = d; bestIdx = i; }
+          }
+          const val = spec[bestIdx];
+          const valText = (val === null || val === undefined || !Number.isFinite(val))
+            ? 'N/A (SB1 unpopulated)'
+            : `${val.toFixed(1)} dB`;
           masterAntennaHoverInfo = { cssX };
-          antMasterHover.textContent = `${fMhz.toFixed(2)} MHz | ${(spec[idx] || 0).toFixed(1)} dB`;
+          antMasterHover.textContent = `${fMhz.toFixed(2)} MHz | ${valText}`;
           antMasterHover.classList.remove('hidden');
-          requestAnimationFrame(drawMasterAntennaSpectrometer);
+          scheduleRender('ant-master', drawMasterAntennaSpectrometer);
         } else {
           masterAntennaHoverInfo = null;
           antMasterHover.classList.add('hidden');
-          requestAnimationFrame(drawMasterAntennaSpectrometer);
+          scheduleRender('ant-master', drawMasterAntennaSpectrometer);
         }
       });
       antMasterCanvas.addEventListener('mouseleave', () => {
         masterAntennaHoverInfo = null;
         antMasterHover.classList.add('hidden');
-        requestAnimationFrame(drawMasterAntennaSpectrometer);
+        scheduleRender('ant-master', drawMasterAntennaSpectrometer);
       });
     }
 
@@ -2368,7 +3187,7 @@
         btnAntViewCards.classList.remove('active');
         antennaMaskCanvasWrap.classList.remove('hidden');
         arrayGrid8x8.classList.add('hidden');
-        requestAnimationFrame(renderArrayGrid);
+        scheduleRender('array-grid', renderArrayGrid);
       });
       btnAntViewCards.addEventListener('click', () => {
         antViewMode = 'cards';
@@ -2376,7 +3195,7 @@
         btnAntViewCanvas.classList.remove('active');
         antennaMaskCanvasWrap.classList.add('hidden');
         arrayGrid8x8.classList.remove('hidden');
-        requestAnimationFrame(renderArrayGrid);
+        scheduleRender('array-grid', renderArrayGrid);
       });
     }
 
@@ -2398,23 +3217,28 @@
 
       antennaMaskCanvas.addEventListener('mousemove', (e) => {
         const idx = getAntennaTileFromEvent(e);
+        if (idx === hoveredAntennaTile) return;
         hoveredAntennaTile = idx;
-        if (idx >= 0 && latestAntennaMask && latestAntennaMask.antennas && antennaMaskHoverEl) {
-          const ant = latestAntennaMask.antennas[idx];
+        const antennas = getSortedPhysicalAntennas();
+        if (idx >= 0 && antennas && antennaMaskHoverEl) {
+          const ant = antennas[idx];
           if (ant) {
-            antennaMaskHoverEl.textContent = `Antenna #${String(idx).padStart(2, '0')} [R${Math.floor(idx / 8)}C${idx % 8}] | ${ant.enabled ? 'ACTIVE' : 'MASKED'} | Pwr: ${(ant.power_rms || 0).toFixed(2)} LSB² | Clip: ${((ant.clip_fraction || 0) * 100).toFixed(2)}% (Double-click to toggle mask)`;
+            const st = normalizeAntennaStatus(ant);
+            const rawTag = (ant.raw_id !== undefined && ant.raw_id !== null) ? ` (Raw #${ant.raw_id})` : '';
+            antennaMaskHoverEl.textContent = `Physical #${String(idx).padStart(2, '0')} [R${Math.floor(idx / 8)}C${idx % 8}]${rawTag} | ${st.badgeText} | Pwr: ${(ant.power_rms || 0).toFixed(2)} LSB² | Clip: ${((ant.clip_fraction || 0) * 100).toFixed(2)}% (Double-click to toggle)`;
             antennaMaskHoverEl.classList.remove('hidden');
           }
         } else if (antennaMaskHoverEl) {
           antennaMaskHoverEl.classList.add('hidden');
         }
-        requestAnimationFrame(renderArrayGrid);
+        scheduleRender('array-grid', renderArrayGrid);
       });
 
       antennaMaskCanvas.addEventListener('mouseleave', () => {
+        if (hoveredAntennaTile === -1) return;
         hoveredAntennaTile = -1;
         if (antennaMaskHoverEl) antennaMaskHoverEl.classList.add('hidden');
-        requestAnimationFrame(renderArrayGrid);
+        scheduleRender('array-grid', renderArrayGrid);
       });
 
       antennaMaskCanvas.addEventListener('click', (e) => {
@@ -2422,16 +3246,17 @@
         if (idx >= 0) {
           selectedAntennaId = idx;
           refreshSelectedAntennaSpectrum();
-          drawMasterAntennaSpectrometer();
-          renderArrayGrid();
+          scheduleRender('ant-master', drawMasterAntennaSpectrometer);
+          scheduleRender('array-grid', renderArrayGrid);
         }
       });
 
       antennaMaskCanvas.addEventListener('dblclick', (e) => {
         const idx = getAntennaTileFromEvent(e);
-        if (idx >= 0 && latestAntennaMask && latestAntennaMask.antennas && latestAntennaMask.antennas[idx]) {
-          const ant = latestAntennaMask.antennas[idx];
-          toggleAntennaMask(idx, !ant.enabled);
+        const antennas = getSortedPhysicalAntennas();
+        if (idx >= 0 && antennas && antennas[idx]) {
+          const ant = antennas[idx];
+          toggleAntennaMask(getAntennaPhysicalId(ant, idx), !ant.enabled);
         }
       });
     }
