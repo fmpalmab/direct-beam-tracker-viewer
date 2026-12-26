@@ -1,15 +1,21 @@
 [Unit]
-Description=CHARTS Direct Beam Tracker Viewer (FastAPI & WebSocket UI)
-After=network.target
+Description=CHARTS 24/7 Multi-Beam Observatory & Candidate Vetting Portal
+After=network-online.target charts-campaign.service
 
 [Service]
 Type=simple
+User=fpalma
 WorkingDirectory=/home/fpalma/direct-beam-tracker-viewer
-ExecStart=/usr/local/bin/uv run viewer --host 0.0.0.0 --port 8088 --kotekan http://127.0.0.1:12048
-Restart=always
-RestartSec=3s
-StandardOutput=journal
-StandardError=journal
+Environment=VIEWER_HOST=0.0.0.0
+Environment=VIEWER_PORT=8088
+Environment=VIEWER_KOTEKAN_URL=http://127.0.0.1:12048
+Environment=VIEWER_CPU_AFFINITY=14-15,30-31
+CPUAffinity=14-15,30-31
+AllowedCPUs=14-15,30-31
+ExecStart=/home/fpalma/direct-beam-tracker-viewer/.venv/bin/viewer
+Restart=on-failure
+RestartSec=5
+MemoryMax=1G
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

@@ -1,122 +1,89 @@
-"""Configuration parsing for the direct beam tracker viewer."""
+"""Configuration and CPU-isolation helpers for the CHARTS Observatory & Vetting Portal."""
 
 from __future__ import annotations
 
-import argparse
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
-@dataclass
-class Settings:
-    kotekan_url: str = "http://localhost:12048"
-    host: str = "127.0.0.1"
+def parse_cpu_list(spec: str) -> tuple[int, ...]:
+    """Parse a Linux CPU list like ``'10-15,26-31'`` into sorted unique CPU IDs."""
+    cpus: set[int] = set()
+    for part in str(spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            for c in range(min(lo, hi), max(lo, hi) + 1):
+                if c >= 0:
+                    cpus.add(c)
+        else:
+            c = int(part)
+            if c >= 0:
+                cpus.add(c)
+    return tuple(sorted(cpus))
+
+
+def pin_process_off_dpdk(cpus: tuple[int, ...]) -> tuple[int, ...]:
+    """Pin the viewer process strictly to non-DPDK CPUs (best-effort on Linux)."""
+    if not cpus or not hasattr(os, "sched_setaffinity"):
+        return ()
+    try:
+        avail = os.sched_getaffinity(0)
+        valid = sorted(set(cpus) & set(avail))
+        if valid:
+            os.sched_setaffinity(0, set(valid))
+            return tuple(valid)
+    except OSError:
+        pass
+    return ()
+
+
+@dataclass(frozen=True)
+class ViewerConfig:
+    """Runtime settings for the unified CHARTS multi-beam observatory portal."""
+
+    host: str = "0.0.0.0"
     port: int = 8088
-    poll_interval: float = 0.5
-    spectrometer_interval: float = 1.0
-    routine_enabled: bool = False
-    routine_targets_path: str = "tools/verified_targets_10beams.json"
-    routine_num_beams: int = 10
-    routine_step_minutes: int = 60
-    routine_by_priority: bool = False
-    api_token: str | None = None
+    kotekan_url: str = "http://127.0.0.1:12048"
+    campaign_root: Path = Path("/data/charts_campaign")
+    ledger_db: Path = Path("/data/charts_campaign/ledger/campaign.db")
+    state_json: Path = Path("/data/charts_campaign/state.json")
+    targets_json: Path = Path("/data/charts_campaign/targets.json")
+    results_root: Path = Path("/data/charts_campaign/results")
+    reports_dir: Path = Path("/data/charts_campaign/reports")
+    shm_root: Path = Path("/dev/shm")
+    poll_interval_s: float = 1.5
+    http_timeout_s: float = 2.5
+    site_lat_deg: float = -33.4212167
+    site_lon_deg: float = -70.8637972
+    min_elevation_deg: float = 25.0
+    remote_host: str = field(default_factory=lambda: os.environ.get("CHARTS_REMOTE_HOST", "fpalma@10.17.16.10"))
+    ssh_key: str = field(default_factory=lambda: os.environ.get("CHARTS_SSH_KEY", "/home/fpalma/.ssh/id_ed25519_msx00"))
+    remote_mounts: tuple[str, ...] = ("/mnt/A02", "/mnt/A01", "/mnt/B00")
+    # Default pinned strictly off DPDK (3-5), Kotekan (6-9), and real-time trigger (10-13) + SMT siblings
+    cpu_affinity: tuple[int, ...] = (14, 15, 30, 31)
+    enable_remote_storage_probe: bool = True
 
-
-def parse_args(args: list[str] | None = None) -> Settings:
-    """Parse CLI arguments and environment variables into Settings."""
-    parser = argparse.ArgumentParser(description="Direct Beam Tracker Viewer")
-    parser.add_argument(
-        "--kotekan",
-        "--kotekan-url",
-        dest="kotekan_url",
-        default=os.environ.get("KOTEKAN_URL", "http://localhost:12048"),
-        help="Base URL of kotekan REST server (default: http://localhost:12048)",
-    )
-    parser.add_argument(
-        "--host",
-        dest="host",
-        default=os.environ.get("VIEWER_HOST", "127.0.0.1"),
-        help="Host address to bind server (default: 127.0.0.1)",
-    )
-    parser.add_argument(
-        "--port",
-        dest="port",
-        type=int,
-        default=int(os.environ.get("VIEWER_PORT", "8088")),
-        help="Port to bind server (default: 8088)",
-    )
-    parser.add_argument(
-        "--poll-interval",
-        dest="poll_interval",
-        type=float,
-        default=float(os.environ.get("VIEWER_POLL_INTERVAL", "0.5")),
-        help="Kotekan status polling interval in seconds (default: 0.5, floor: 0.2)",
-    )
-    parser.add_argument(
-        "--spectrometer-interval",
-        dest="spectrometer_interval",
-        type=float,
-        default=float(os.environ.get("VIEWER_SPECTROMETER_INTERVAL", "1.0")),
-        help="Line spectrometer polling cadence in seconds (default: 1.0, floor: 0.2)",
-    )
-    parser.add_argument(
-        "--routine",
-        dest="routine_enabled",
-        action="store_true",
-        default=os.environ.get("ROUTINE_ENABLED", "") not in ("", "0", "false"),
-        help="Run the precomputed observation routine: 4 beams always on the 4 best targets",
-    )
-    parser.add_argument(
-        "--routine-targets",
-        dest="routine_targets_path",
-        default=os.environ.get(
-            "ROUTINE_TARGETS", "tools/verified_targets_10beams.json"
-        ),
-        help="Path to verified_targets.json catalog (default: tools/verified_targets_10beams.json)",
-    )
-    parser.add_argument(
-        "--routine-beams",
-        dest="routine_num_beams",
-        type=int,
-        default=int(os.environ.get("ROUTINE_BEAMS", "10")),
-        help="Number of routine output beams (default: 10)",
-    )
-    parser.add_argument(
-        "--routine-step-minutes",
-        dest="routine_step_minutes",
-        type=int,
-        default=int(os.environ.get("ROUTINE_STEP_MINUTES", "60")),
-        help="Routine set-hour step in minutes (default: 60)",
-    )
-    parser.add_argument(
-        "--routine-priority",
-        dest="routine_by_priority",
-        action="store_true",
-        default=os.environ.get("ROUTINE_BY_PRIORITY", "") not in ("", "0", "false"),
-        help="Sort routine candidate targets by priority rank",
-    )
-    parser.add_argument(
-        "--api-token",
-        dest="api_token",
-        default=os.environ.get("VIEWER_API_TOKEN", None),
-        help="Optional secret token for authenticating mutating POST endpoints",
-    )
-
-    parsed = parser.parse_args(args)
-    # Floor at 0.2 s — never faster to prevent overloading kotekan
-    poll_interval = max(0.2, float(parsed.poll_interval))
-    spectrometer_interval = max(0.2, float(parsed.spectrometer_interval))
-
-    return Settings(
-        kotekan_url=parsed.kotekan_url.rstrip("/"),
-        host=parsed.host,
-        port=parsed.port,
-        poll_interval=poll_interval,
-        spectrometer_interval=spectrometer_interval,
-        routine_enabled=bool(parsed.routine_enabled),
-        routine_targets_path=parsed.routine_targets_path,
-        routine_num_beams=max(1, min(16, int(parsed.routine_num_beams))),
-        routine_step_minutes=max(5, int(parsed.routine_step_minutes)),
-        routine_by_priority=bool(parsed.routine_by_priority),
-        api_token=parsed.api_token,
-    )
+    @classmethod
+    def from_env(cls) -> ViewerConfig:
+        root = Path(os.environ.get("CHARTS_CAMPAIGN_ROOT", "/data/charts_campaign"))
+        cpu_spec = os.environ.get("VIEWER_CPU_AFFINITY", "14-15,30-31")
+        return cls(
+            host=os.environ.get("VIEWER_HOST", "0.0.0.0"),
+            port=int(os.environ.get("VIEWER_PORT", "8088")),
+            kotekan_url=os.environ.get("VIEWER_KOTEKAN_URL", "http://127.0.0.1:12048").rstrip("/"),
+            campaign_root=root,
+            ledger_db=Path(os.environ.get("VIEWER_LEDGER_DB", str(root / "ledger" / "campaign.db"))),
+            state_json=Path(os.environ.get("VIEWER_STATE_JSON", str(root / "state.json"))),
+            targets_json=Path(os.environ.get("VIEWER_TARGETS_JSON", str(root / "targets.json"))),
+            results_root=Path(os.environ.get("VIEWER_RESULTS_ROOT", str(root / "results"))),
+            reports_dir=Path(os.environ.get("VIEWER_REPORTS_DIR", str(root / "reports"))),
+            poll_interval_s=max(0.5, float(os.environ.get("VIEWER_POLL_INTERVAL_S", "1.5"))),
+            cpu_affinity=parse_cpu_list(cpu_spec),
+            enable_remote_storage_probe=os.environ.get("VIEWER_REMOTE_STORAGE_PROBE", "1").lower()
+            not in ("0", "false", "no"),
+        )

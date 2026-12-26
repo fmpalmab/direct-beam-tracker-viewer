@@ -1,810 +1,254 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Direct Beam Tracker & Observatory Dashboard</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CHARTS Observatory &amp; Vetting Portal</title>
+  <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <!-- Persistent Top Status Bar -->
-  <header class="app-header">
-    <div class="header-branding">
-      <div class="logo-mark">⚡</div>
-      <div class="title-wrap">
-        <h1>Direct Beam Tracker &amp; Observatory</h1>
-        <span class="sub-title">Kotekan Dual-NIC 100GbE DPDK Direct Beam Tracker · RFI Mitigation · SEFD &amp; Calibration</span>
-      </div>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="conn-dot"></span>
+      <h1>CHARTS Observatory Portal</h1>
+      <span class="pill" id="node-badge">node0 &bull; sb [0,1]</span>
+      <span class="pill" id="beam-badge">8 beams</span>
+      <span class="pill" id="ant-badge">-- ants</span>
     </div>
-    <div class="header-status-bar">
-      <div class="status-item utc-box" title="Observatory Live UTC">
-        <span class="status-label">UTC</span>
-        <span class="status-value monospace" id="utc-clock">--:--:--</span>
-      </div>
-      <div class="status-badge" id="conn-badge" title="Telemetry Stream State">
-        <span class="indicator" id="conn-dot"></span>
-        <span id="conn-label">Connecting...</span>
-      </div>
-      <div class="status-item" title="Direct Tracker Active Beams">
-        <span class="status-label">Beams:</span>
-        <span class="status-value monospace highlight" id="active-beams-summary">0 / 16</span>
-      </div>
-      <div class="status-item" title="Active Array Elements">
-        <span class="status-label">Elements:</span>
-        <span class="status-value monospace success" id="active-elements-summary">0 / 64</span>
-      </div>
-      <div class="status-item routine-item" id="routine-box" title="Autonomous Observation Routine">
-        <span class="routine-badge off" id="routine-summary">Routine: OFF</span>
-      </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="live">1. Live Sky &amp; Control</button>
+      <button class="tab" data-tab="vetting">2. Candidate Vetting <span class="count-pill" id="unvetted-pill">0</span></button>
+      <button class="tab" data-tab="pulsars">3. Pulsar Timing &amp; Glitches</button>
+      <button class="tab" data-tab="scorecard">4. Exposure &amp; Scorecard</button>
+    </nav>
+    <div class="clock-box">
+      <span id="utc-clock">--:--:-- UTC</span>
+      <span id="lst-clock" class="muted">LST --:--</span>
     </div>
   </header>
 
-  <!-- Top Navigation Tab Bar -->
-  <nav class="nav-tab-bar" id="tab-nav">
-    <button class="nav-tab active" data-tab="tab-tracker" id="btn-tab-tracker">
-      <span class="tab-index">1</span>
-      <span class="tab-title">Direct Astrometric Tracker</span>
-      <span class="tab-sub">Multi-Beam Steering &amp; 672-Ch Spectrograms</span>
-    </button>
-    <button class="nav-tab" data-tab="tab-rfi" id="btn-tab-rfi">
-      <span class="tab-index">2</span>
-      <span class="tab-title">Real-Time RFI Mitigation</span>
-      <span class="tab-sub">cudaRfiMitigationCommand (SK · Burst · MAD · EMA)</span>
-    </button>
-    <button class="nav-tab" data-tab="tab-sefd" id="btn-tab-sefd">
-      <span class="tab-index">3</span>
-      <span class="tab-title">SEFD, Sensitivity &amp; Calibration</span>
-      <span class="tab-sub">charts-sefd · charts-utils · Taper &amp; Gains</span>
-    </button>
-    <button class="nav-tab" data-tab="tab-array" id="btn-tab-array">
-      <span class="tab-index">4</span>
-      <span class="tab-title">8x8 Array Health &amp; Masking</span>
-      <span class="tab-sub">cudaAntennaMaskCommand (672-Ch / 84-Bin)</span>
-    </button>
-  </nav>
-
-  <main class="main-content">
-    <!-- ==================================================================== -->
-    <!-- TAB 1: Direct Astrometric Tracker                                    -->
-    <!-- ==================================================================== -->
-    <div id="tab-tracker" class="tab-panel active">
-      <div class="tracker-workspace">
-        <!-- ZONE A: Top Seam & Pointing Dock + Compact Sky Radar -->
-        <div class="panel-card seam-dock" id="seam-dock">
-          <div class="seam-dock-split">
-            <div class="seam-dock-main">
-              <div class="card-header seam-dock-header">
-                <div class="card-title-group">
-                  <h3>Tracked Beams Telemetry &amp; Seam Box</h3>
-                  <span class="badge badge-accent" id="array-lock-badge">Array Lock: NOMINAL</span>
-                </div>
-                <div class="seam-dock-actions">
-                  <div class="inline-input-group">
-                    <label for="num-beams-select">Active Beams:</label>
-                    <input type="number" id="num-beams-select" min="1" max="16" value="4" class="input-sm" style="width: 58px;">
-                    <button class="btn btn-xs btn-outline" id="apply-beams-btn">Apply</button>
-                  </div>
-                  <label class="checkbox-label" for="interp-toggle" title="Enable subframe phase continuous steering">
-                    <input type="checkbox" id="interp-toggle">
-                    <span>Subframe Phase Interp</span>
-                  </label>
-                  <button class="btn btn-xs btn-primary" id="btn-toggle-steer-drawer">+ Steer Target</button>
-                </div>
-              </div>
-
-              <!-- Collapsible Inline Steering Drawer -->
-              <div class="steer-drawer hidden" id="steer-drawer">
-                <div class="steer-drawer-header">
-                  <span class="steer-drawer-title">Beam Steering Control</span>
-                  <div class="sub-tab-buttons">
-                    <button class="sub-tab-btn active" data-subtab="subtab-lm" id="tab-btn-lm">Direction Cosines (l, m)</button>
-                    <button class="sub-tab-btn" data-subtab="subtab-celestial" id="tab-btn-celestial">Celestial (RA/Dec)</button>
-                  </div>
-                  <button class="btn btn-xs btn-outline" id="btn-close-steer-drawer">✕ Close</button>
-                </div>
-                <form id="form-steer-lm" class="steer-subtab-content active">
-                  <div class="form-row">
-                    <div class="form-group">
-                      <label for="lm-beam-id">Target Beam:</label>
-                      <select id="lm-beam-id" class="dropdown-sm" required>
-                        <option value="0">Beam 0</option>
-                      </select>
-                    </div>
-                    <div class="form-group">
-                      <label for="lm-l0">l0 (East):</label>
-                      <input type="number" id="lm-l0" step="any" placeholder="0.0000" class="input-sm" required>
-                    </div>
-                    <div class="form-group">
-                      <label for="lm-m0">m0 (North):</label>
-                      <input type="number" id="lm-m0" step="any" placeholder="0.0000" class="input-sm" required>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-xs" id="btn-submit-lm">Send Target (l, m)</button>
-                  </div>
-                  <details class="adv-trajectory">
-                    <summary>Linear Trajectory (Optional l1, m1, dl, dm)</summary>
-                    <div class="form-row adv-row">
-                      <div class="form-group">
-                        <label for="lm-l1">l1 (End):</label>
-                        <input type="number" id="lm-l1" step="any" placeholder="optional" class="input-sm">
-                      </div>
-                      <div class="form-group">
-                        <label for="lm-m1">m1 (End):</label>
-                        <input type="number" id="lm-m1" step="any" placeholder="optional" class="input-sm">
-                      </div>
-                      <div class="form-group">
-                        <label for="lm-dl">dl / sample:</label>
-                        <input type="number" id="lm-dl" step="any" placeholder="optional" class="input-sm">
-                      </div>
-                      <div class="form-group">
-                        <label for="lm-dm">dm / sample:</label>
-                        <input type="number" id="lm-dm" step="any" placeholder="optional" class="input-sm">
-                      </div>
-                    </div>
-                  </details>
-                </form>
-
-                <form id="form-steer-celestial" class="steer-subtab-content">
-                  <div class="form-row">
-                    <div class="form-group">
-                      <label for="cel-beam-id">Target Beam:</label>
-                      <select id="cel-beam-id" class="dropdown-sm" required>
-                        <option value="0">Beam 0</option>
-                      </select>
-                    </div>
-                    <div class="form-group">
-                      <label for="cel-preset-select">Catalog Preset:</label>
-                      <select id="cel-preset-select" class="dropdown-sm">
-                        <option value="">-- Custom Target --</option>
-                        <option value="cas_a">Cas A (350.87°, +58.81°)</option>
-                        <option value="cyg_a">Cyg A (299.87°, +40.73°)</option>
-                        <option value="crab">Crab / Tau A (83.63°, +22.01°)</option>
-                        <option value="vir_a">Vir A / M87 (187.71°, +12.39°)</option>
-                        <option value="3c273">3C 273 (187.28°, +2.05°)</option>
-                        <option value="psr_b0329">PSR B0329+54 (53.25°, +54.58°)</option>
-                        <option value="sun">Sun Reference (0.00°, 0.00°)</option>
-                      </select>
-                    </div>
-                    <div class="form-group">
-                      <label for="cel-ra">RA (deg):</label>
-                      <input type="number" id="cel-ra" min="0" max="359.9999" step="any" placeholder="e.g. 83.633" class="input-sm" required>
-                    </div>
-                    <div class="form-group">
-                      <label for="cel-dec">Dec (deg):</label>
-                      <input type="number" id="cel-dec" min="-90" max="90" step="any" placeholder="e.g. 22.014" class="input-sm" required>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-xs" id="btn-submit-cel">Point Target</button>
-                  </div>
-                </form>
-              </div>
-
-              <!-- Dense Seam & Beam Telemetry Table -->
-              <div class="table-responsive seam-table-wrap">
-                <table class="data-table seam-table" id="beam-table">
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Target / Alias</th>
-                      <th>RA / Dec</th>
-                      <th>Az / El</th>
-                      <th>(l0, m0)</th>
-                      <th>Seam / Phase Rate</th>
-                      <th>Peak dB</th>
-                      <th>Status</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody id="beam-table-body">
-                    <tr class="empty-row"><td colspan="9" class="empty-state">Connecting to beam tracker...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Compact Topocentric Sky Radar Dock -->
-            <div class="seam-sky-radar">
-              <div class="seam-sky-header">
-                <span class="monospace">Sky (l, m)</span>
-                <span class="coords-display monospace" id="cursor-coords">Hover radar</span>
-              </div>
-              <div class="canvas-wrap sky-radar-wrap">
-                <canvas id="sky-canvas"></canvas>
-              </div>
+  <main>
+    <!-- VIEW 1: LIVE SKY & PIPELINE CONTROL -->
+    <section id="view-live" class="view active">
+      <div class="live-grid">
+        <div class="panel sky-panel">
+          <div class="panel-head">
+            <h2>All-Sky Alt-Az Multi-Beam Projection</h2>
+            <div class="legend">
+              <span class="lg"><i style="background:#38bdf8"></i>FRB</span>
+              <span class="lg"><i style="background:#f97316"></i>Magnetar/RRAT</span>
+              <span class="lg"><i style="background:#22c55e"></i>Pulsar</span>
+              <span class="lg"><i style="background:#14b8a6"></i>Canary</span>
+              <span class="lg"><i style="background:#94a3b8"></i>Veto</span>
+              <span class="lg"><i style="background:#facc15"></i>Sun</span>
             </div>
           </div>
-        </div>
-
-        <!-- ZONE B: Dedicated 1D Line Spectrograms -->
-        <div class="panel-card line-spec-panel" id="line-spec-panel">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>1D Line Spectrograms (672-Ch)</h3>
-              <span class="badge badge-accent" id="spec-cadence-badge">1.0 s</span>
-            </div>
-            <div class="card-controls">
-              <div class="btn-group" id="line-spec-mode-group">
-                <button class="btn btn-xs btn-outline active" id="btn-mode-overlay" title="Overlay all active beams">Overlay All</button>
-                <button class="btn btn-xs btn-outline" id="btn-mode-small-mult" title="Stacked per-beam sparklines">Stacked per-Beam</button>
-              </div>
-              <div class="control-select-wrap">
-                <select id="spec-view-select" class="dropdown-sm">
-                  <option value="all">All Active Beams</option>
-                </select>
-              </div>
-              <div class="control-select-wrap">
-                <label for="spec-yscale-select">Y-Scale:</label>
-                <select id="spec-yscale-select" class="dropdown-sm">
-                  <option value="auto" selected>Auto (Alive)</option>
-                  <option value="-10">-10 to +15 dB</option>
-                  <option value="0">0 to +15 dB</option>
-                  <option value="-45">Full (-45 to +15)</option>
-                </select>
-              </div>
-              <button class="btn btn-xs btn-outline" id="spec-reset-zoom-btn">Reset</button>
-              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="line-spec-panel" title="Expand panel">⤢ Expand</button>
-            </div>
+          <div class="sky-wrap">
+            <canvas id="sky-canvas" width="520" height="520"></canvas>
           </div>
-          <div class="spec-readout monospace" id="spec-cursor-readout">
-            Hover cursor on spectrum to inspect frequency &amp; beam power (dB)
-          </div>
-          <div class="canvas-wrap spec-canvas-wrap" id="spec-canvas-container">
-            <canvas id="spectrometer-canvas"></canvas>
-          </div>
-          <div class="card-footer spec-footer-wrap">
-            <div class="spec-legend-pills" id="spec-legend"></div>
-            <div class="spec-stats-bar monospace" id="spec-stats"></div>
-          </div>
-        </div>
-
-        <!-- ZONE C: Synchronized Multi-Waterfall Stack (Right Column) -->
-        <div class="panel-card waterfalls-panel" id="waterfalls-panel">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>Synchronized Multi-Waterfall Stack</h3>
-              <span class="badge badge-dim">X: Time (90 steps) · Y: 300–501.3 MHz</span>
-            </div>
-            <div class="card-controls">
-              <div class="control-select-wrap">
-                <label for="waterfall-palette-select">Palette:</label>
-                <select id="waterfall-palette-select" class="dropdown-sm">
-                  <option value="cividis" selected>Cividis (Colorblind)</option>
-                  <option value="viridis">Viridis (Colorblind)</option>
-                  <option value="inferno">Inferno (High Contrast)</option>
-                  <option value="plasma">Plasma (Colorblind)</option>
-                  <option value="grayscale">Grayscale</option>
-                </select>
-              </div>
-              <div class="control-select-wrap">
-                <label for="waterfall-scale-select">Scale:</label>
-                <select id="waterfall-scale-select" class="dropdown-sm">
-                  <option value="sync" selected>Sync w/ 1D Spec</option>
-                  <option value="auto">Auto (Alive)</option>
-                  <option value="-5">-5 to +10 dB</option>
-                  <option value="-10">-10 to +15 dB</option>
-                  <option value="0">0 to +15 dB</option>
-                  <option value="-45">Full (-45 to +15)</option>
-                </select>
-              </div>
-              <div class="control-select-wrap">
-                <label for="waterfall-size-select">Height:</label>
-                <select id="waterfall-size-select" class="dropdown-sm">
-                  <option value="150">Compact</option>
-                  <option value="210" selected>Medium</option>
-                  <option value="320">Large</option>
-                </select>
-              </div>
-              <div class="control-select-wrap">
-                <label for="waterfall-beam-select">Filter:</label>
-                <select id="waterfall-beam-select" class="dropdown-sm">
-                  <option value="all">All Tracked Beams</option>
-                  <option value="0">Beam 0 Only</option>
-                  <option value="1">Beam 1 Only</option>
-                  <option value="2">Beam 2 Only</option>
-                  <option value="3">Beam 3 Only</option>
-                </select>
-              </div>
-              <button class="btn btn-xs btn-outline" id="waterfall-clear-btn">Clear History</button>
-              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="waterfalls-panel" title="Expand panel">⤢ Expand</button>
-            </div>
-          </div>
-          <div class="waterfalls-stack-scroll" id="waterfalls-stack-scroll">
-            <div id="multi-waterfall-stack" class="multi-waterfall-stack"></div>
-          </div>
-          <div class="shared-freq-axis-wrap">
-            <div class="shared-freq-ticks">
-              <span>X-Axis: Time (Oldest → Now)</span>
-              <span>Y-Axis: 300.0 → 501.3 MHz <span class="split-tick">(400.8 MHz Split)</span></span>
-            </div>
-            <div class="colorbar-legend">
-              <span class="cb-label" id="waterfall-cb-min">-10 dB</span>
-              <div class="colorbar-gradient cividis-bar" id="waterfall-colorbar"></div>
-              <span class="cb-label" id="waterfall-cb-max">+15 dB</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ==================================================================== -->
-    <!-- TAB 2: Real-Time RFI Mitigation (cudaRfiMitigationCommand)           -->
-    <!-- ==================================================================== -->
-    <div id="tab-rfi" class="tab-panel">
-      <div class="rfi-toolbar">
-        <div class="toolbar-section">
-          <span class="toolbar-title">Real-Time GPU RFI Mitigation (cudaRfiMitigationCommand)</span>
-          <div class="pill-metric">
-            <span class="metric-name">Stage:</span>
-            <span class="metric-val monospace success" id="rfi-stage-badge">ENABLED</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Voltage Blanking:</span>
-            <span class="metric-val monospace highlight" id="rfi-blanking-badge">IN-PLACE</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Flagged Channels:</span>
-            <span class="metric-val monospace highlight" id="rfi-flagged-count">0 / 672</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Overall Flagged:</span>
-            <span class="metric-val monospace" id="rfi-overall-pct">0.00%</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Static Notches:</span>
-            <span class="metric-val monospace" id="rfi-notches-count">0 bands</span>
-          </div>
-        </div>
-        <div class="toolbar-section">
-          <span class="toolbar-label">Spectrum View:</span>
-          <div class="btn-group" id="rfi-metric-buttons">
-            <button class="btn btn-xs btn-outline active" data-metric="combined">Combined</button>
-            <button class="btn btn-xs btn-outline" data-metric="power">Power (LSB²)</button>
-            <button class="btn btn-xs btn-outline" data-metric="sk">Spectral Kurtosis</button>
-            <button class="btn btn-xs btn-outline" data-metric="mad">Freq MAD Z</button>
-          </div>
-          <button class="btn btn-xs btn-outline" id="btn-rfi-reset-ema">Reset All EMA</button>
-          <button class="btn btn-xs btn-primary" id="btn-rfi-prewhiten">Push Pre-Whitening Gains</button>
-        </div>
-      </div>
-
-      <div class="rfi-workspace-grid">
-        <!-- Left: 672-Channel RFI Spectrum Canvas -->
-        <div class="panel-card rfi-spectrum-card" id="rfi-spectrum-card">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>672-Channel RFI Diagnostics Spectrum (300.0 – 501.3 MHz)</h3>
-              <span class="badge badge-accent" id="rfi-cadence-badge">1 Hz Live</span>
-            </div>
-            <div class="card-controls">
-              <span class="coords-display monospace" id="rfi-hover-readout">Hover spectrum to inspect channel power, SK, MAD z-score &amp; flag bits</span>
-              <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="rfi-spectrum-card" title="Expand panel">⤢ Expand</button>
-            </div>
-          </div>
-          <div class="canvas-wrap rfi-canvas-wrap">
-            <canvas id="rfi-spectrum-canvas"></canvas>
-          </div>
-          <div class="card-footer rfi-legend-footer">
-            <div class="rfi-legend-items">
-              <span><span class="legend-dot cyan"></span> Mean Channel Power (LSB²)</span>
-              <span><span class="legend-dot amber"></span> Spectral Kurtosis / MAD Z</span>
-              <span><span class="legend-dot red"></span> Dynamic Flagged Channel</span>
-              <span><span class="legend-dot purple"></span> Static Notch Band</span>
-            </div>
-            <span class="legend-hint">Dashed cyan line: 400.8 MHz Subband 0/1 split</span>
-          </div>
-        </div>
-
-        <!-- Right: Live RFI Control Panel -->
-        <div class="panel-card rfi-controls-card">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>RFI Detector &amp; Threshold Controls</h3>
-              <span class="badge badge-dim">POST /rfi_mitigation/configure</span>
-            </div>
-            <button class="btn btn-xs btn-primary" id="btn-rfi-apply-config">Apply Config</button>
-          </div>
-          <form id="form-rfi-config" class="rfi-control-form">
-            <div class="rfi-toggle-grid">
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-enabled" checked>
-                <span>Master Stage Enabled</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-blank" checked>
-                <span>In-Place Voltage Blanking</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-sk" checked>
-                <span>Spectral Kurtosis (SK)</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-burst" checked>
-                <span>Time Burst MAD</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-mad" checked>
-                <span>Passband Freq MAD</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-sat" checked>
-                <span>ADC ±7 Saturation Check</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-sir" checked>
-                <span>1D Morphology SIR</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="rfi-cfg-ema" checked>
-                <span>Persistent Cross-Frame EMA</span>
-              </label>
-            </div>
-
-            <div class="rfi-threshold-grid">
-              <div class="form-group">
-                <label for="rfi-cfg-sk-thresh">SK σ Threshold</label>
-                <input type="number" id="rfi-cfg-sk-thresh" step="0.1" min="0.5" value="4.5" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-burst-thresh">Burst σ Threshold</label>
-                <input type="number" id="rfi-cfg-burst-thresh" step="0.1" min="0.5" value="5.0" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-mad-thresh">Freq MAD σ Threshold</label>
-                <input type="number" id="rfi-cfg-mad-thresh" step="0.1" min="0.5" value="6.0" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-win-half">Freq Window Half-Width</label>
-                <input type="number" id="rfi-cfg-win-half" step="1" min="2" value="8" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-sat-thresh">Saturation Fraction</label>
-                <input type="number" id="rfi-cfg-sat-thresh" step="0.005" min="0" max="1" value="0.02" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-ema-alpha">EMA α</label>
-                <input type="number" id="rfi-cfg-ema-alpha" step="0.005" min="0.0001" max="1" value="0.02" class="input-sm">
-              </div>
-              <div class="form-group">
-                <label for="rfi-cfg-edge-ignore">Edge Channels Ignore</label>
-                <input type="number" id="rfi-cfg-edge-ignore" step="1" min="0" value="0" class="input-sm">
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="rfi-cfg-notches">Static Notch Bands (MHz ranges, comma-separated, e.g. 362.0-378.0, 413.8-414.2)</label>
-              <input type="text" id="rfi-cfg-notches" placeholder="362.0-378.0" class="input-sm">
-            </div>
-          </form>
-        </div>
-      </div>
-
-      <!-- Decoded RFI Flag Bits Reference -->
-      <details class="rfi-flag-guide" id="rfi-flag-guide" open>
-        <summary>Decoded Flag Bits Reference — Meaning &amp; Tunable Parameters</summary>
-        <div class="rfi-flag-guide-grid">
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge">SK_IMP</span>
-            <div><strong>Spectral Kurtosis (Impulsive)</strong> — SK above upper Gaussian threshold (short broadband bursts). <em>Tune:</em> Toggle <code>Spectral Kurtosis (SK)</code> or raise <code>SK σ Threshold</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge">SK_CW</span>
-            <div><strong>Spectral Kurtosis (CW Tone)</strong> — SK below lower Gaussian threshold (coherent narrowband carrier). <em>Tune:</em> Toggle <code>Spectral Kurtosis (SK)</code> or raise <code>SK σ Threshold</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge burst">BURST</span>
-            <div><strong>Temporal Burst MAD</strong> — Time-chunk power spike vs frame median/EMA. <em>Tune:</em> Toggle <code>Time Burst MAD</code>, raise <code>Burst σ Threshold</code>, or adjust <code>EMA α</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge burst">FREQ_MAD</span>
-            <div><strong>Passband Frequency MAD</strong> — Narrowband power outlier vs sliding local window. <em>Tune:</em> Toggle <code>Passband Freq MAD</code>, raise <code>Freq MAD σ Threshold</code>, or widen <code>Freq Window Half-Width</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge notch">NOTCH</span>
-            <div><strong>Static Notch Band</strong> — Inside fixed MHz exclusion range (e.g. MUOS). <em>Tune:</em> Edit <code>Static Notch Bands (MHz)</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge">SAT_CLIP</span>
-            <div><strong>ADC ±7 Saturation</strong> — Excessive fraction of 4-bit samples clipped at [-7, +7]. <em>Tune:</em> Toggle <code>ADC ±7 Saturation Check</code> or raise <code>Saturation Fraction</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge burst">SIR</span>
-            <div><strong>1D Morphology SIR</strong> — Scale-Invariant Rank gap-filling across bursts in time/freq. <em>Tune:</em> Toggle <code>1D Morphology SIR</code>.</div>
-          </div>
-          <div class="rfi-flag-guide-item">
-            <span class="rfi-flag-badge shoulder">SHOULDER</span>
-            <div><strong>Frequency Shoulder Dilation</strong> — Adjacent channels around strong RFI flagged above shoulder sigma. <em>Tune:</em> YAML <code>enable_freq_shoulder_check</code> / <code>shoulder_sigma_threshold</code>.</div>
-          </div>
-        </div>
-      </details>
-
-      <!-- Bottom: Top Flagged RFI Channels Table -->
-      <div class="panel-card rfi-table-card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <h3>Top Flagged RFI Channels</h3>
-            <span class="badge badge-dim">Sorted by Flagged Chunk Fraction &amp; Max SK</span>
-          </div>
-          <span class="coords-display monospace" id="rfi-top-summary">0 channels active</span>
-        </div>
-        <div class="table-responsive rfi-table-wrap">
-          <table class="data-table" id="rfi-top-table">
-            <thead>
-              <tr>
-                <th>Freq (MHz)</th>
-                <th>Power (LSB²)</th>
-                <th>Mean SK</th>
-                <th>Max SK</th>
-                <th>Freq MAD Z</th>
-                <th>Flagged %</th>
-                <th>Decoded Flag Bits</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="rfi-top-tbody">
-              <tr class="empty-row"><td colspan="8" class="empty-state">Awaiting RFI mitigation telemetry...</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- ==================================================================== -->
-    <!-- TAB 3: SEFD, Sensitivity & Calibration (charts-sefd & charts-utils)  -->
-    <!-- ==================================================================== -->
-    <div id="tab-sefd" class="tab-panel">
-      <!-- Array & Quantizer Summary Cards -->
-      <div class="sefd-cards-grid">
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">Alive Elements (N_alive)</span>
-          <span class="sefd-card-value monospace success" id="sefd-n-alive">-- / 64</span>
-          <span class="sefd-card-sub monospace" id="sefd-source-tag">Model: analytical</span>
-        </div>
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">4-Bit Quantizer σ (LSB)</span>
-          <span class="sefd-card-value monospace highlight" id="sefd-quant-sigma">-- LSB</span>
-          <span class="sefd-card-sub monospace">
-            <span class="badge badge-xs status-nominal-badge" id="sefd-opt-window-badge">OPTIMAL [0.93–2.64]</span>
-            <span id="sefd-quant-qrms">q_rms: --</span>
-          </span>
-        </div>
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">Quantizer Efficiency η_q</span>
-          <span class="sefd-card-value monospace" id="sefd-eta-q">--</span>
-          <span class="sefd-card-sub monospace" id="sefd-mean-pwr">Mean Power: -- LSB²</span>
-        </div>
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">Clean Bandwidth Δν_clean</span>
-          <span class="sefd-card-value monospace" id="sefd-clean-bw">-- MHz</span>
-          <span class="sefd-card-sub monospace" id="sefd-rfi-frac">RFI Flagged: --% of 201.6 MHz</span>
-        </div>
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">Array Zenith SEFD</span>
-          <span class="sefd-card-value monospace highlight" id="sefd-array-zenith">-- kJy</span>
-          <span class="sefd-card-sub monospace">Nominal Element SEFD₀ = 721 kJy</span>
-        </div>
-        <div class="panel-card sefd-stat-card">
-          <span class="sefd-card-label">1s σ_S &amp; 10σ 1ms FRB F_min</span>
-          <span class="sefd-card-value monospace" id="sefd-sigma-s">-- Jy</span>
-          <span class="sefd-card-sub monospace" id="sefd-fluence-min">F_min: -- Jy ms</span>
-        </div>
-      </div>
-
-      <div class="sefd-workspace-grid">
-        <!-- Left: Per-Beam Elevation-Corrected SEFD & Sensitivity Table -->
-        <div class="panel-card sefd-beam-card">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>Per-Beam Elevation-Corrected SEFD &amp; Radiometer Sensitivity</h3>
-              <span class="badge badge-accent">SEFD_beam = SEFD₀ / (N_alive · η_q · B(alt, az))</span>
-            </div>
-            <span class="coords-display monospace" id="sefd-lst-readout">LST: -- h</span>
-          </div>
-          <div class="table-responsive sefd-table-wrap">
-            <table class="data-table" id="sefd-beam-table">
-              <thead>
-                <tr>
-                  <th>Beam</th>
-                  <th>Target</th>
-                  <th>(l0, m0, n0)</th>
-                  <th>Az / El</th>
-                  <th>B(alt, az)</th>
-                  <th>SEFD (kJy)</th>
-                  <th>1s σ_S (Jy)</th>
-                  <th>F_min (Jy ms)</th>
-                  <th>Cal</th>
-                  <th>A/B Toggle</th>
-                </tr>
-              </thead>
-              <tbody id="sefd-beam-tbody">
-                <tr class="empty-row"><td colspan="10" class="empty-state">Awaiting SEFD &amp; beam telemetry...</td></tr>
-              </tbody>
+          <div class="beam-table-wrap">
+            <table id="beam-table">
+              <thead><tr><th>Beam</th><th>Role</th><th>Target</th><th>Alt / Az</th><th>DM</th><th>Recording</th></tr></thead>
+              <tbody></tbody>
             </table>
           </div>
         </div>
 
-        <!-- Right: Calibration & Spatial Taper Control Card -->
-        <div class="panel-card cal-taper-card">
-          <div class="card-header">
-            <div class="card-title-group">
-              <h3>Calibration Gains &amp; Spatial Taper Control</h3>
-              <span class="badge badge-dim" id="cal-gains-gen">Gen: --</span>
+        <div class="right-col">
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="k">Pipeline / Post-Proc</div>
+              <div class="v" id="kpi-status">--</div>
+              <div class="s" id="kpi-post">post: --</div>
+            </div>
+            <div class="kpi">
+              <div class="k">DPDK Steady Drops</div>
+              <div class="v" id="kpi-dpdk">0 / s</div>
+              <div class="s" id="kpi-dpdk-sub">err=0 nombuf=0</div>
+            </div>
+            <div class="kpi">
+              <div class="k">Tier-1 Baseband Ring</div>
+              <div class="v" id="kpi-ring">-- s</div>
+              <div class="s" id="kpi-ring-sub">-- GiB RAM &bull; 0 dumps</div>
+            </div>
+            <div class="kpi">
+              <div class="k">Calibration &amp; Canary</div>
+              <div class="v" id="kpi-cal">-- h</div>
+              <div class="s" id="kpi-canary">canary: --</div>
             </div>
           </div>
 
-          <div class="cal-section">
-            <div class="cal-section-header">
-              <span>Complex Gain Hot-Reload (.npz / .npy)</span>
-              <label class="checkbox-label">
-                <input type="checkbox" id="cal-global-toggle" checked>
-                <span>Global Cal Gains Active</span>
-              </label>
-            </div>
-            <div class="cal-current-meta monospace">
-              Active File: <span id="cal-current-file">--</span>
-            </div>
-            <form id="form-reload-gains" class="cal-reload-form">
-              <div class="form-group">
-                <label for="cal-gains-input">Gain Solution Path (.npz from charts-utils or 672×64 .npy)</label>
-                <input type="text" id="cal-gains-input" placeholder="/data/calibration/corr_1113/gains_...npz" class="input-sm" required>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Active Jobs (Tier-1 Baseband &amp; Tier-2 Fine Filterbank)</h2>
+              <div class="action-bar">
+                <button class="btn btn-warn" id="btn-manual-dump">Manual Baseband Dump</button>
+                <button class="btn" id="btn-targets-modal">ATel Targets</button>
               </div>
-              <div class="cal-checkbox-row">
-                <label class="checkbox-label">
-                  <input type="checkbox" id="cal-zero-flagged">
-                  <span>Zero Flagged Channels (freqflt)</span>
-                </label>
-                <label class="checkbox-label">
-                  <input type="checkbox" id="cal-sync-notches">
-                  <span>Sync RFI Notches to GPU</span>
-                </label>
-              </div>
-              <button type="submit" class="btn btn-sm btn-primary" id="btn-reload-gains">Hot-Reload Gains</button>
-            </form>
+            </div>
+            <div id="jobs-list" class="jobs-list"></div>
           </div>
 
-          <hr class="section-divider">
+          <div class="panel">
+            <div class="panel-head"><h2>Storage Budgets (/dev/shm, NVMe, Archive)</h2></div>
+            <div id="storage-bars" class="storage-bars"></div>
+          </div>
 
-          <div class="cal-section">
-            <div class="cal-section-header">
-              <span>2D Spatial Taper &amp; Weight Normalization</span>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Real-Time Fine-Channel Trigger &amp; Alerts Stream</h2>
+              <span class="muted" id="trigger-stats-line">--</span>
             </div>
-            <form id="form-taper-config" class="taper-form">
-              <div class="rfi-threshold-grid">
-                <div class="form-group">
-                  <label for="taper-type-select">Taper Window</label>
-                  <select id="taper-type-select" class="dropdown-sm">
-                    <option value="cosine_pedestal">cosine_pedestal</option>
-                    <option value="none">none (uniform)</option>
-                    <option value="hamming">hamming</option>
-                    <option value="blackman_pedestal">blackman_pedestal</option>
-                    <option value="gaussian">gaussian</option>
-                  </select>
-                </div>
-                <div class="form-group">
-                  <label for="taper-pedestal-input">Pedestal (0.05–1.0)</label>
-                  <input type="number" id="taper-pedestal-input" step="0.05" min="0.05" max="1.0" value="0.25" class="input-sm">
-                </div>
-                <div class="form-group">
-                  <label for="taper-bislc-loading">BiSLC Diag Loading</label>
-                  <input type="number" id="taper-bislc-loading" step="0.0001" min="0.000001" value="0.0001" class="input-sm">
-                </div>
-              </div>
-              <div class="cal-checkbox-row">
-                <label class="checkbox-label">
-                  <input type="checkbox" id="taper-normalize-weights" checked>
-                  <span>Normalize Weights</span>
-                </label>
-                <label class="checkbox-label">
-                  <input type="checkbox" id="taper-weight-bislc">
-                  <span>Weight-Space BiSLC</span>
-                </label>
-              </div>
-              <button type="submit" class="btn btn-sm btn-outline" id="btn-apply-taper">Apply Spatial Taper</button>
-            </form>
+            <div id="alerts-feed" class="alerts-feed"></div>
           </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- ==================================================================== -->
-    <!-- TAB 4: 8x8 Array Health & Masking (cudaAntennaMaskCommand)           -->
-    <!-- ==================================================================== -->
-    <div id="tab-array" class="tab-panel">
-      <div class="array-toolbar">
-        <div class="toolbar-section">
-          <span class="toolbar-title">Physical 8×8 Antenna Aperture &amp; Line Spectrometer</span>
-          <div class="pill-metric">
-            <span class="metric-name">Active Antennas:</span>
-            <span class="metric-val monospace success" id="rf-active-badge">64 / 64</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Masked Antennas:</span>
-            <span class="metric-val monospace highlight" id="rf-masked-badge">0 / 64</span>
-          </div>
-          <div class="pill-metric pill-clickable" id="pill-autodetect" title="Click to toggle real-time RF auto-detection">
-            <span class="metric-name">Auto-Detect:</span>
-            <span class="metric-val monospace success" id="rf-autodetect-badge">ENABLED</span>
-          </div>
-          <div class="pill-metric">
-            <span class="metric-name">Voltage Blanking:</span>
-            <span class="metric-val monospace highlight" id="rf-blanking-badge">RTX 5090 IN-PLACE</span>
-          </div>
-        </div>
-        <div class="toolbar-section array-actions">
-          <span class="array-hint">Click tile to inspect 672-ch spectrum · Double-click tile (or click badge) to toggle mask</span>
-          <button class="btn btn-xs btn-outline" id="btn-toggle-autodetect">Disable Auto-Detect</button>
-          <button class="btn btn-xs btn-outline" id="btn-unmask-all">Unmask All</button>
-          <button class="btn btn-xs btn-outline" id="btn-mask-all">Mask All</button>
-          <button class="btn btn-xs btn-outline" id="btn-invert-mask">Invert</button>
-        </div>
+    <!-- VIEW 2: INTERACTIVE CANDIDATE VETTING QUEUE -->
+    <section id="view-vetting" class="view">
+      <div class="filter-bar">
+        <label>Date <input type="text" id="f-date" placeholder="YYYY-MM-DD" size="11"/></label>
+        <label>Target <input type="text" id="f-target" placeholder="All targets" size="14"/></label>
+        <label>Min S/N <input type="number" id="f-snr" step="0.5" placeholder="7.0" style="width:70px"/></label>
+        <label>Status
+          <select id="f-label">
+            <option value="">All</option>
+            <option value="unvetted">Unvetted</option>
+            <option value="real">Real</option>
+            <option value="rfi">RFI</option>
+            <option value="ambiguous">Ambiguous</option>
+            <option value="followup">Follow-up</option>
+          </select>
+        </label>
+        <label>Tier
+          <select id="f-tier">
+            <option value="">All</option>
+            <option value="tier1_trigger">Tier-1 Trigger</option>
+            <option value="tier2_sp">Tier-2 SP</option>
+          </select>
+        </label>
+        <button class="btn" id="btn-filter-cands">Refresh</button>
+        <span class="kbd-hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> nav &bull; <kbd>r</kbd> real &bull; <kbd>x</kbd> RFI &bull; <kbd>a</kbd> ambig &bull; <kbd>f</kbd> follow-up</span>
       </div>
 
-      <!-- Selected Antenna Master Line Spectrometer (HiDPI 672-Ch Zoom View) -->
-      <div class="panel-card ant-master-card" id="ant-master-card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <h3 id="ant-master-title">Antenna #00 Line Spectrometer</h3>
-            <span class="badge" id="ant-master-badge">NOMINAL (ENABLED)</span>
-            <span class="badge badge-dim" id="ant-master-tile">Physical Tile: Row 0, Col 0</span>
-          </div>
-          <div class="ant-master-controls">
-            <div class="ant-master-metrics">
-              <span class="metric-item">Peak: <strong id="ant-master-peak">-- dB @ -- MHz</strong></span>
-              <span class="metric-item">Mean: <strong id="ant-master-mean">-- dB</strong></span>
-              <span class="metric-item">RMS: <strong id="ant-master-rms">-- dB</strong></span>
-              <span class="metric-item">Clip: <strong id="ant-master-clip">--%</strong></span>
-              <span class="metric-item">Kurt: <strong id="ant-master-kurt">--</strong></span>
-            </div>
-            <button class="btn btn-xs btn-primary" id="btn-toggle-selected-mask">Mask Antenna #00</button>
-            <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="ant-master-card" title="Expand panel">⤢ Expand</button>
-          </div>
+      <div class="vet-grid">
+        <div class="panel vet-list-panel">
+          <table id="cand-table">
+            <thead><tr><th>UTC</th><th>Target</th><th>S/N</th><th>DM</th><th>W(ms)</th><th>Veto</th><th>Status</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
-        <div class="ant-master-body">
-          <div class="canvas-wrap ant-master-canvas-wrap">
-            <canvas id="ant-master-canvas"></canvas>
-            <div class="canvas-hover-readout hidden" id="ant-master-hover"></div>
+        <div class="panel vet-detail-panel">
+          <div class="panel-head">
+            <h2 id="vet-title">Select a candidate</h2>
+            <div class="vet-buttons">
+              <button class="btn btn-real" data-vet="real">[r] Real</button>
+              <button class="btn btn-rfi" data-vet="rfi">[x] RFI</button>
+              <button class="btn btn-ambig" data-vet="ambiguous">[a] Ambiguous</button>
+              <button class="btn btn-follow" data-vet="followup">[f] Follow-up</button>
+            </div>
           </div>
-          <div class="ant-master-footer">
-            <div class="ant-master-scale">
-              <span>300.0 MHz (Subband 0, Ch 0)</span>
-              <span class="subband-divider-label">400.8 MHz (Subband Boundary)</span>
-              <span>501.3 MHz (Subband 1, Ch 671)</span>
-            </div>
-            <div class="ant-master-legend">
-              <span><span class="legend-dot cyan"></span> Active Line Spectrum</span>
-              <span><span class="legend-dot red"></span> Peak Detection</span>
-              <span><span class="legend-dot amber"></span> 400.8 MHz Split</span>
-            </div>
+          <div id="vet-metrics" class="vet-metrics"></div>
+          <div class="diag-grid">
+            <div><h3>Dedispersed Dynamic Spectrum</h3><canvas id="cand-dyn" width="440" height="220"></canvas></div>
+            <div><h3>DM-vs-Time Bowtie</h3><canvas id="cand-bowtie" width="440" height="220"></canvas></div>
+            <div><h3>Pulse Profile vs Veto / DM=0</h3><canvas id="cand-prof" width="440" height="150"></canvas></div>
+            <div><h3>Subband S/N Distribution</h3><canvas id="cand-subband" width="440" height="150"></canvas></div>
+          </div>
+          <div class="notes-row">
+            <input type="text" id="vet-notes" placeholder="Operator vetting notes (saved persistently to campaign.db + vetting.jsonl)..."/>
+            <button class="btn" id="btn-save-notes">Save Note</button>
           </div>
         </div>
       </div>
+    </section>
 
-      <!-- 8x8 Physical Grid of 64 Antenna Elements -->
-      <div class="panel-card array-grid-card" id="array-grid-card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <h3>64-Antenna Aperture Masking Matrix (8×8 HiDPI Vector Elements)</h3>
-            <span class="badge badge-dim">Native DevicePixelRatio · /antenna_mask/channel_power</span>
-          </div>
-          <div class="btn-group" id="ant-view-mode-buttons">
-            <button class="btn btn-xs btn-outline active" id="btn-ant-view-canvas">8×8 HiDPI Vector Canvas</button>
-            <button class="btn btn-xs btn-outline" id="btn-ant-view-cards">64 Interactive Cards</button>
-          </div>
-          <div class="array-matrix-legend">
-            <span class="badge badge-xs status-nominal-badge">● Nominal</span>
-            <span class="badge badge-xs status-clip-badge">● Clipping</span>
-            <span class="badge badge-xs status-sat-badge">● Saturated</span>
-            <span class="badge badge-xs status-masked-badge">● Masked / Blanked</span>
-            <button class="btn btn-xs btn-outline btn-expand-panel" data-expand-target="array-grid-card" title="Expand panel">⤢ Expand</button>
-          </div>
+    <!-- VIEW 3: PULSAR TIMING, ISM & GLITCH MONITOR -->
+    <section id="view-pulsars" class="view">
+      <div id="glitch-banners" class="glitch-banners"></div>
+      <div class="psr-grid">
+        <div class="panel">
+          <div class="panel-head"><h2>Monitored Pulsars</h2></div>
+          <table id="psr-table">
+            <thead><tr><th>Pulsar</th><th>N</th><th>Latest S/N</th><th>DM</th><th>Res(ms)</th><th>Alerts</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
-        <div class="antenna-mask-canvas-wrap" id="antenna-mask-canvas-wrap">
-          <canvas id="antenna-mask-canvas"></canvas>
-          <div class="canvas-hover-readout hidden" id="antenna-mask-hover"></div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="psr-title">Select a pulsar</h2>
+            <span class="muted" id="psr-sub">Click a transit below to inspect its folded profile &amp; waterfall</span>
+          </div>
+          <div class="trend-grid">
+            <div><h3>Folded S/N History</h3><canvas id="psr-sn-chart" width="420" height="150"></canvas></div>
+            <div><h3>TOA Residual (ms)</h3><canvas id="psr-res-chart" width="420" height="150"></canvas></div>
+            <div><h3>Best DM (pc cm&sup;-&sup3;)</h3><canvas id="psr-dm-chart" width="420" height="150"></canvas></div>
+            <div><h3>Scattering &tau;<sub>400</sub> (ms) &amp; Pre-Dip (&sigma;)</h3><canvas id="psr-ism-chart" width="420" height="150"></canvas></div>
+          </div>
+          <div class="diag-grid" style="margin-top:12px">
+            <div><h3>Selected Fold Profile</h3><canvas id="fold-prof-canvas" width="420" height="150"></canvas></div>
+            <div><h3>Selected Subband Waterfall</h3><canvas id="fold-wf-canvas" width="420" height="150"></canvas></div>
+          </div>
+          <table id="psr-transits-table" style="margin-top:12px">
+            <thead><tr><th>Obs UTC</th><th>S/N</th><th>DM</th><th>Res(ms)</th><th>&tau;<sub>400</sub></th><th>Pre-Dip</th><th>Tier</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
-        <div class="array-grid-8x8 hidden" id="array-grid-8x8"></div>
       </div>
-    </div>
+    </section>
+
+    <!-- VIEW 4: EXPOSURE & SYSTEM COHERENCE SCORECARD -->
+    <section id="view-scorecard" class="view">
+      <div class="score-grid">
+        <div class="panel">
+          <div class="panel-head"><h2>Daily &amp; Cumulative Exposure (Hours On-Sky)</h2></div>
+          <table id="exp-table">
+            <thead><tr><th>Target</th><th>Role</th><th>Today (h)</th><th>Cumulative (h)</th><th>Days</th><th>Segments</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Dedicated Canary Coherence (S/N / &radic;min)</h2></div>
+          <canvas id="canary-chart" width="520" height="190"></canvas>
+          <div class="panel-head" style="margin-top:14px"><h2>Historical /dev/shm &amp; DPDK Health</h2></div>
+          <canvas id="health-chart" width="520" height="170"></canvas>
+          <div class="panel-head" style="margin-top:14px"><h2>Archived Static Daily Digests</h2></div>
+          <div id="digests-list" class="digests-list"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <div id="toast-message" class="toast hidden"></div>
+  <!-- GUARDED OPERATOR MODAL: MANUAL BASEBAND DUMP -->
+  <div id="modal-dump" class="modal hidden">
+    <div class="modal-card">
+      <h3>Confirm Controlled Tier-1 Baseband Dump</h3>
+      <p class="muted">Extracts ONLY [target_beam, veto_beam] from the Host-RAM ring buffer without stalling DPDK.</p>
+      <div class="form-row"><label>Beam ID</label><input type="number" id="md-beam" value="0" min="0" max="63"/></div>
+      <div class="form-row"><label>DM (pc cm<sup>-3</sup>, optional)</label><input type="number" id="md-dm" step="0.5" value="68.0"/></div>
+      <div class="form-row"><label>Duration override (s, optional)</label><input type="number" id="md-dur" step="0.5" placeholder="auto sweep + margin"/></div>
+      <div class="form-row"><label>Reason</label><input type="text" id="md-reason" value="operator_verification"/></div>
+      <div id="md-result" class="muted"></div>
+      <div class="modal-actions">
+        <button class="btn" id="md-cancel">Cancel</button>
+        <button class="btn btn-warn" id="md-confirm">Execute Dump</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GUARDED OPERATOR MODAL: TARGETS.JSON -->
+  <div id="modal-targets" class="modal hidden">
+    <div class="modal-card wide">
+      <h3>ATel / TNS Drop-In Targets (<code>targets.json</code>)</h3>
+      <pre id="targets-pre">Loading...</pre>
+      <div class="modal-actions">
+        <button class="btn" id="tg-reload">Reload File</button>
+        <button class="btn" id="tg-close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/app.js"></script>
 </body>
 </html>

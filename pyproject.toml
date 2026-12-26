@@ -1,7 +1,7 @@
 [project]
 name = "direct-beam-tracker-viewer"
-version = "0.1.0"
-description = "Web viewer and control panel for the kotekan direct beam tracker (REST-only, low-cadence)"
+version = "2.0.0"
+description = "Unified 24/7 CHARTS multi-beam observatory monitor & interactive candidate vetting portal"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -9,7 +9,7 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.7",
     "websockets>=12.0",
-    "numpy>=2.4.6",
+    "numpy>=1.26",
 ]
 
 [project.scripts]
