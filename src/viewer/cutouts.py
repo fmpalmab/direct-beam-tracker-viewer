@@ -87,10 +87,12 @@ def load_candidate_cutout(cutout_path: str | Path | None) -> dict[str, Any] | No
 
             return {
                 "path": str(p),
-                "dyn_spec": _downsample_2d(dyn, max_rows=80, max_cols=192) if dyn is not None else [],
+                "dyn_spec": _downsample_2d(dyn, max_rows=96, max_cols=220) if dyn is not None else [],
                 "freq_min_mhz": round(float(np.min(freqs)), 2) if freqs.size else 300.0,
                 "freq_max_mhz": round(float(np.max(freqs)), 2) if freqs.size else 489.15,
                 "times_ms": [round(float(t * 1e3), 2) for t in times],
+                "time_min_ms": round(float(np.min(times) * 1e3), 2) if times.size else -100.0,
+                "time_max_ms": round(float(np.max(times) * 1e3), 2) if times.size else 100.0,
                 "profile": profile,
                 "veto_series": veto_series,
                 "dm0_series": dm0_series,

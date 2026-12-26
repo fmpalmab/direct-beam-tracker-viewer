@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CHARTS Observatory &amp; Vetting Portal</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=2.1" />
 </head>
 <body>
   <header class="topbar">
@@ -151,10 +151,10 @@
           </div>
           <div id="vet-metrics" class="vet-metrics"></div>
           <div class="diag-grid">
-            <div><h3>Dedispersed Dynamic Spectrum</h3><canvas id="cand-dyn" width="440" height="220"></canvas></div>
-            <div><h3>DM-vs-Time Bowtie</h3><canvas id="cand-bowtie" width="440" height="220"></canvas></div>
-            <div><h3>Pulse Profile vs Veto / DM=0</h3><canvas id="cand-prof" width="440" height="150"></canvas></div>
-            <div><h3>Subband S/N Distribution</h3><canvas id="cand-subband" width="440" height="150"></canvas></div>
+            <div class="plot-box"><h3>Dedispersed Dynamic Spectrum</h3><canvas id="cand-dyn" class="plot-2d"></canvas></div>
+            <div class="plot-box"><h3>DM-vs-Time Bowtie</h3><canvas id="cand-bowtie" class="plot-2d"></canvas></div>
+            <div class="plot-box"><h3>Pulse Profile vs Veto / DM=0</h3><canvas id="cand-prof" class="plot-1d"></canvas></div>
+            <div class="plot-box"><h3>4-Quarter Subband S/N Distribution</h3><canvas id="cand-subband" class="plot-1d"></canvas></div>
           </div>
           <div class="notes-row">
             <input type="text" id="vet-notes" placeholder="Operator vetting notes (saved persistently to campaign.db + vetting.jsonl)..."/>
@@ -181,14 +181,14 @@
             <span class="muted" id="psr-sub">Click a transit below to inspect its folded profile &amp; waterfall</span>
           </div>
           <div class="trend-grid">
-            <div><h3>Folded S/N History</h3><canvas id="psr-sn-chart" width="420" height="150"></canvas></div>
-            <div><h3>TOA Residual (ms)</h3><canvas id="psr-res-chart" width="420" height="150"></canvas></div>
-            <div><h3>Best DM (pc cm&sup;-&sup3;)</h3><canvas id="psr-dm-chart" width="420" height="150"></canvas></div>
-            <div><h3>Scattering &tau;<sub>400</sub> (ms) &amp; Pre-Dip (&sigma;)</h3><canvas id="psr-ism-chart" width="420" height="150"></canvas></div>
+            <div class="plot-box"><h3>Folded S/N History</h3><canvas id="psr-sn-chart" class="plot-1d"></canvas></div>
+            <div class="plot-box"><h3>TOA Residual (ms)</h3><canvas id="psr-res-chart" class="plot-1d"></canvas></div>
+            <div class="plot-box"><h3>Best DM vs Catalog DM (pc cm&sup;-&sup3;)</h3><canvas id="psr-dm-chart" class="plot-1d"></canvas></div>
+            <div class="plot-box"><h3>Scattering &tau;<sub>400</sub> (ms) &amp; Pre-Pulse Dip (&sigma;)</h3><canvas id="psr-ism-chart" class="plot-1d"></canvas></div>
           </div>
           <div class="diag-grid" style="margin-top:12px">
-            <div><h3>Selected Fold Profile</h3><canvas id="fold-prof-canvas" width="420" height="150"></canvas></div>
-            <div><h3>Selected Subband Waterfall</h3><canvas id="fold-wf-canvas" width="420" height="150"></canvas></div>
+            <div class="plot-box"><h3>Selected Folded Pulse Profile</h3><canvas id="fold-prof-canvas" class="plot-1d"></canvas></div>
+            <div class="plot-box"><h3>Selected Frequency Subband Waterfall</h3><canvas id="fold-wf-canvas" class="plot-2d"></canvas></div>
           </div>
           <table id="psr-transits-table" style="margin-top:12px">
             <thead><tr><th>Obs UTC</th><th>S/N</th><th>DM</th><th>Res(ms)</th><th>&tau;<sub>400</sub></th><th>Pre-Dip</th><th>Tier</th></tr></thead>
@@ -210,9 +210,9 @@
         </div>
         <div class="panel">
           <div class="panel-head"><h2>Dedicated Canary Coherence (S/N / &radic;min)</h2></div>
-          <canvas id="canary-chart" width="520" height="190"></canvas>
+          <div class="plot-box"><canvas id="canary-chart" class="plot-wide"></canvas></div>
           <div class="panel-head" style="margin-top:14px"><h2>Historical /dev/shm &amp; DPDK Health</h2></div>
-          <canvas id="health-chart" width="520" height="170"></canvas>
+          <div class="plot-box"><canvas id="health-chart" class="plot-wide"></canvas></div>
           <div class="panel-head" style="margin-top:14px"><h2>Archived Static Daily Digests</h2></div>
           <div id="digests-list" class="digests-list"></div>
         </div>
@@ -249,6 +249,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2.1"></script>
 </body>
 </html>
