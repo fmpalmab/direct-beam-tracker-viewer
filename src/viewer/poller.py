@@ -52,6 +52,11 @@ class ObservatoryPoller:
                 pass
             self._task = None
 
+    MAX_WS_CLIENTS = 64
+
+    def can_accept_ws(self) -> bool:
+        return len(self._clients) < self.MAX_WS_CLIENTS
+
     def register_ws(self, ws: WebSocket) -> None:
         self._clients.add(ws)
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import argparse
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -62,6 +64,9 @@ def create_app(cfg: ViewerConfig | None = None, *, enable_poller: bool = True) -
     app.state.kotekan = kotekan
     app.state.store = store
     app.state.poller = poller
+    # Bound concurrent .npz / bowtie decodes so simultaneous browser tabs cannot spike RSS
+    npz_sem = asyncio.Semaphore(2)
+    app.state.npz_sem = npz_sem
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -134,7 +139,8 @@ def create_app(cfg: ViewerConfig | None = None, *, enable_poller: bool = True) -
         cand = store.get_candidate(cand_id)
         if cand is None:
             raise HTTPException(status_code=404, detail="Candidate not found")
-        cutout = load_candidate_cutout(cand.get("cutout_npz_path"))
+        async with npz_sem:
+            cutout = await asyncio.to_thread(load_candidate_cutout, cand.get("cutout_npz_path"))
         return {"candidate": cand, "cutout": cutout}
 
     @app.post("/api/candidates/{cand_id}/vet")
@@ -169,7 +175,8 @@ def create_app(cfg: ViewerConfig | None = None, *, enable_poller: bool = True) -
         row = store.get_fold_row(run_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Fold run not found")
-        diag = load_fold_diagnostics(row.get("fold_npz_path"))
+        async with npz_sem:
+            diag = await asyncio.to_thread(load_fold_diagnostics, row.get("fold_npz_path"))
         return {"fold": row, "diagnostics": diag}
 
     @app.get("/api/scorecard")
@@ -191,6 +198,9 @@ def create_app(cfg: ViewerConfig | None = None, *, enable_poller: bool = True) -
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
+        if not poller.can_accept_ws():
+            await ws.close(code=1013, reason="Too many active WebSocket clients")
+            return
         await ws.accept()
         poller.register_ws(ws)
         try:

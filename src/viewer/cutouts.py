@@ -11,6 +11,11 @@ from typing import Any
 
 import numpy as np
 
+# Hard safety caps so malformed/huge .npz files can never spike viewer RSS inside MemoryMax=1G.
+MAX_NPZ_BYTES = 128 * 1024 * 1024  # 128 MiB on disk
+MAX_BOWTIE_CHANNELS = 256
+MAX_BOWTIE_TIME_BINS = 1024
+
 
 def _downsample_2d(arr: np.ndarray, max_rows: int = 96, max_cols: int = 256) -> list[list[float]]:
     a = np.asarray(arr, dtype=np.float32)
@@ -39,6 +44,8 @@ def load_candidate_cutout(cutout_path: str | Path | None) -> dict[str, Any] | No
     if not p.is_file():
         return None
     try:
+        if p.stat().st_size > MAX_NPZ_BYTES:
+            return None
         with np.load(p, allow_pickle=False) as d:
             dyn = np.asarray(d["dyn_spec"], dtype=np.float32) if "dyn_spec" in d.files else None
             freqs = np.asarray(d["freqs_mhz"], dtype=np.float64) if "freqs_mhz" in d.files else np.array([])
@@ -61,16 +68,20 @@ def load_candidate_cutout(cutout_path: str | Path | None) -> dict[str, Any] | No
                     f_ref = float(np.max(freqs))
                     base_dm = float(d["dm"]) if "dm" in d.files else 0.0
                     delta_dms = np.linspace(-6.0, 6.0, 25)
-                    n_t = dyn.shape[1]
+                    ch_stride = max(1, int(np.ceil(dyn.shape[0] / MAX_BOWTIE_CHANNELS)))
+                    t_stride = max(1, int(np.ceil(dyn.shape[1] / MAX_BOWTIE_TIME_BINS)))
+                    bowtie_dyn = np.nan_to_num(dyn[::ch_stride, ::t_stride], nan=0.0)
+                    bowtie_freqs = freqs[::ch_stride]
+                    dt_b = dt_s * t_stride
+                    n_t = bowtie_dyn.shape[1]
                     k_dm = 4148.808
-                    inv_df = 1.0 / (freqs**2) - 1.0 / (f_ref**2)
-                    clean_dyn = np.nan_to_num(dyn, nan=0.0)
+                    inv_df = 1.0 / (bowtie_freqs**2) - 1.0 / (f_ref**2)
                     for ddm in delta_dms:
-                        shifts = np.rint((k_dm * float(ddm) * inv_df) / dt_s).astype(np.int64)
+                        shifts = np.rint((k_dm * float(ddm) * inv_df) / dt_b).astype(np.int64)
                         acc = np.zeros(n_t, dtype=np.float64)
-                        for ci in range(clean_dyn.shape[0]):
-                            acc += np.roll(clean_dyn[ci], -int(shifts[ci]))
-                        acc /= np.sqrt(float(clean_dyn.shape[0]))
+                        for ci in range(bowtie_dyn.shape[0]):
+                            acc += np.roll(bowtie_dyn[ci], -int(shifts[ci]))
+                        acc /= np.sqrt(float(bowtie_dyn.shape[0]))
                         bowtie.append([round(float(v), 2) for v in acc[:: max(1, n_t // 128)]])
                         bowtie_dms.append(round(base_dm + float(ddm), 2))
 
@@ -111,6 +122,8 @@ def load_fold_diagnostics(fold_npz_path: str | Path | None) -> dict[str, Any] | 
     if not p.is_file():
         return None
     try:
+        if p.stat().st_size > MAX_NPZ_BYTES:
+            return None
         with np.load(p, allow_pickle=False) as d:
             prof = np.asarray(d["coherent_profile"], dtype=np.float32) if "coherent_profile" in d.files else np.array([])
             wf = np.asarray(d["coherent_waterfall"], dtype=np.float32) if "coherent_waterfall" in d.files else None

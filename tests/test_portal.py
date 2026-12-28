@@ -289,3 +289,39 @@ def test_portal_api_vetting_persistence_pulsars_scorecard_and_64_beams(tmp_path:
         r_dig = client.get("/api/digests/2026-12-26")
         assert r_dig.status_code == 200
         assert "CHARTS Daily Digest 2026-12-26" in r_dig.text
+
+
+def test_viewer_oom_bounds_cutout_size_bowtie_and_semaphore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viewer import cutouts as cutouts_mod
+
+    # 1) Huge .npz above MAX_NPZ_BYTES is safely rejected (returns None) without loading into RAM
+    big_npz = tmp_path / "huge.npz"
+    np.savez(big_npz, dyn_spec=np.zeros((8, 16), dtype=np.float32))
+    monkeypatch.setattr(cutouts_mod, "MAX_NPZ_BYTES", 10)
+    assert cutouts_mod.load_candidate_cutout(big_npz) is None
+    assert cutouts_mod.load_fold_diagnostics(big_npz) is None
+    monkeypatch.setattr(cutouts_mod, "MAX_NPZ_BYTES", 128 * 1024 * 1024)
+
+    # 2) Large dynamic spectrum (> MAX_BOWTIE_CHANNELS x MAX_BOWTIE_TIME_BINS) downsamples cleanly
+    wide_npz = tmp_path / "wide.npz"
+    n_ch, n_t = 512, 2048
+    np.savez(
+        wide_npz,
+        dyn_spec=np.random.default_rng(0).normal(0.0, 1.0, (n_ch, n_t)).astype(np.float32),
+        freqs_mhz=np.linspace(300.0, 480.0, n_ch),
+        times_rel_s=np.linspace(-0.5, 0.5, n_t),
+        dm=np.float64(68.0),
+    )
+    res = cutouts_mod.load_candidate_cutout(wide_npz)
+    assert res is not None
+    assert len(res["bowtie"]) == 25
+    assert len(res["bowtie"][0]) <= 129
+
+    # 3) Server exposes concurrency semaphore and poller enforces MAX_WS_CLIENTS
+    cfg = _seed_campaign_env(tmp_path, n_beams=8)
+    app = create_app(cfg, enable_poller=False)
+    assert hasattr(app.state, "npz_sem")
+    assert app.state.poller.MAX_WS_CLIENTS == 64
+    assert app.state.poller.can_accept_ws() is True
